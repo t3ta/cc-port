@@ -33,9 +33,6 @@ const RESERVED_ENV: &[&str] = &[
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
-    "CLAUDE_CODEX_DIRECT_BASE_URL",
-    "CLAUDE_CODEX_DIRECT_AUTH_TOKEN",
-    "CLAUDE_CODEX_DIRECT_AUTH_SCHEME",
     "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
 ];
 
@@ -162,11 +159,11 @@ impl Drop for LockGuard {
 pub(crate) fn reserved_env(key: &str) -> bool {
     key.starts_with("ANTHROPIC_")
         || key.starts_with("OPENAI_")
-        || key.starts_with("CODEX_")
+        || key.starts_with("SIWC_")
+        || key.starts_with("CHATGPT_")
         || key.starts_with("CLAUDE_CODE_USE_")
         || key.starts_with("_CLAUDE_CODE_")
         || key.starts_with("CCPORT_")
-        || key.starts_with("CLAUDE_CODEX_")
         || key.starts_with("CCP_")
         || (key.starts_with("CLAUDE_CODE_") && key.contains("MODEL"))
         || RESERVED_ENV.contains(&key)
