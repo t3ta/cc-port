@@ -247,7 +247,9 @@ impl SiwcStore {
     ) -> Result<(), ProxyError> {
         self.validate_lock(lock)?;
         let guard = lock.file.clone();
+        #[cfg(target_os = "macos")]
         let root = self.root.clone();
+        #[cfg(target_os = "macos")]
         let profile = self.profile.clone();
         let backend = self.backend;
         let path = self.session_path();
