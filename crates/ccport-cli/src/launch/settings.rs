@@ -1008,9 +1008,21 @@ fn lock(profile: &Path) -> Result<LockGuard, SettingsError> {
         if !safe_mode(&meta, 0o077) {
             return Err(SettingsError::UnsafePermissions);
         }
-        // SAFETY: The file owns the descriptor throughout the lock operation.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(io::Error::last_os_error().into());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            // SAFETY: The file owns the descriptor throughout the lock operation.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if error.kind() == io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            }
+            return Err(error.into());
         }
         Ok(LockGuard { _file: file })
     }
