@@ -160,12 +160,47 @@ fn run(command: Command) -> Result<Response> {
         }
         Command::Models {
             profile,
+            all,
             json,
             refresh,
         } => {
             let loaded = config::load(app.config_file())?;
-            let (policy, runtime) = for_profile(&app, &loaded.config, profile.as_deref(), None)?;
-            let operation = models::run(&runtime, &policy, refresh, json);
+            let config = &loaded.config;
+            let target = |name: &str, selected: &profile::Profile| -> Result<_> {
+                let slots = selected.catalog_slots(app.env)?;
+                let policy = selected.policy(name)?;
+                let runtime = for_policy(&app, config, selected, &policy, None)?;
+                Ok(models::Target {
+                    runtime,
+                    policy,
+                    slots,
+                })
+            };
+            let operation = async {
+                if all {
+                    let targets = config
+                        .profiles
+                        .iter()
+                        .map(|(name, selected)| target(name, selected))
+                        .collect::<Result<Vec<_>>>()?;
+                    models::run_all(&targets, refresh, json).await
+                } else {
+                    let (name, selected) = profile::select(config, app.env, profile.as_deref())?;
+                    let additional_profiles: Vec<_> = config
+                        .profiles
+                        .iter()
+                        .filter(|(_, other)| other.has_providers_not_in(selected))
+                        .map(|(name, _)| name.as_str())
+                        .collect();
+                    models::run(
+                        &target(name, selected)?,
+                        &additional_profiles,
+                        refresh,
+                        json,
+                    )
+                    .await
+                }
+            };
             if refresh {
                 async_supervised(operation)
             } else {
@@ -338,13 +373,24 @@ fn for_profile(
 ) -> Result<(ProfileRoutingPolicy, ProxyRuntime)> {
     let (name, selected) = profile::select(config, app.env, name)?;
     let policy = selected.policy(name)?;
+    let runtime = for_policy(app, config, selected, &policy, auth_override)?;
+    Ok((policy, runtime))
+}
+
+fn for_policy(
+    app: &App<'_>,
+    config: &config::Config,
+    selected: &profile::Profile,
+    policy: &ProfileRoutingPolicy,
+    auth_override: Option<(ProviderId, profile::Source)>,
+) -> Result<ProxyRuntime> {
     let runtime = ProxyRuntime::new(profile::runtime_config(
         config,
-        &policy,
+        policy,
         app.paths,
         app.env,
         auth_override,
     )?)?;
-    runtime.validate_policy(&policy)?;
-    Ok((policy, selected.configure_runtime(runtime)?))
+    runtime.validate_policy(policy)?;
+    selected.configure_runtime(runtime)
 }

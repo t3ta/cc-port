@@ -552,6 +552,18 @@ fn openai_status_and_catalog_are_offline_without_a_store() {
     let baseline = json(&f.exec(&["models", "--json"]), 0);
     assert_eq!(baseline["profile"], "openai");
     assert!(baseline["models"].as_array().unwrap().is_empty());
+    assert_eq!(
+        baseline["slots"]["main"],
+        serde_json::json!({"configured":"auto", "effective":"auto", "resolved":null})
+    );
+    assert_eq!(
+        baseline["slots"]["subagent"],
+        serde_json::json!({"configured":"inherit", "effective":"auto", "resolved":null})
+    );
+    assert_eq!(
+        baseline["aliases"],
+        serde_json::json!([{"alias":"auto", "target":null, "provider":null}])
+    );
     let auth = json(&f.exec(&["auth", "status", "--json"]), 2);
     assert_eq!(auth["checks"][0]["source"], "siwc");
     assert_eq!(auth["checks"][0]["code"], "missing_credential");
@@ -588,6 +600,221 @@ fn openai_status_and_catalog_are_offline_without_a_store() {
     assert!(!f.root().join("started").exists());
     assert!(!f.root().join("xdg-state").exists());
     assert!(!f.root().join("xdg-cache").exists());
+}
+
+#[test]
+fn models_all_lists_configured_profiles_without_changing_single_profile_output() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let mut config = fs::read_to_string(f.config()).unwrap();
+    config.push_str(
+        "\n[profiles.extra-glm]\nproviders = ['glm']\ncredentials = { glm = 'zai-plan' }\n\
+         slots = { main = '@glm/main', subagent = 'inherit', small = '@glm/small' }\n",
+    );
+    fs::write(f.config(), config).unwrap();
+
+    let names = ["extra-glm", "glm", "mixed", "openai"];
+    let all = json(
+        &f.command()
+            .args(["models", "--all", "--json"])
+            .env("CCPORT_PROFILE", "not-configured")
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(all["all"], true);
+    assert_eq!(all["refresh_requested"], false);
+    assert!(all.get("profile").is_none());
+    let profiles = all["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), names.len());
+    for (profile, name) in profiles.iter().zip(names) {
+        assert_eq!(profile["profile"], name);
+        assert_eq!(
+            *profile,
+            json(&f.exec(&["models", "--profile", name, "--json"]), 0)
+        );
+    }
+    assert!(!profiles[1]["models"].as_array().unwrap().is_empty());
+    assert!(profiles[3]["models"].as_array().unwrap().is_empty());
+
+    let default = f.exec(&["models"]);
+    status(&default, 0);
+    let default = String::from_utf8(default.stdout).unwrap();
+    assert!(default.contains("  main\tauto -> (unresolved)"));
+    assert!(default.ends_with(
+        "Other profiles with additional providers: extra-glm, glm, mixed (use --profile <name> or --all)\n"
+    ));
+    assert!(!default.contains("glm:glm-5.4"));
+    let all = f.exec(&["models", "--all"]);
+    status(&all, 0);
+    let all = String::from_utf8(all.stdout).unwrap();
+    let headings: Vec<_> = all
+        .lines()
+        .filter_map(|line| line.strip_prefix("Profile: "))
+        .map(|line| line.trim_end_matches(" (local model catalog)"))
+        .collect();
+    assert_eq!(headings, names);
+    assert_eq!(all.matches("\n\nProfile: ").count(), names.len() - 1);
+    assert!(!all.contains("Other profiles with additional providers"));
+    let mixed = f.exec(&["models", "--profile", "mixed"]);
+    status(&mixed, 0);
+    assert!(
+        !String::from_utf8(mixed.stdout)
+            .unwrap()
+            .contains("Other profiles")
+    );
+    let conflict = f.exec(&["models", "--all", "--profile", "glm", "--json"]);
+    assert_eq!(json(&conflict, 2)["error"]["code"], "invalid_arguments");
+    assert!(!f.root().join("xdg-state").exists());
+}
+
+#[test]
+fn models_show_slot_fallbacks_and_only_relevant_aliases() {
+    use serde_json::json as value;
+
+    let f = Fixture::new();
+    f.init_profiles();
+    let mut config = fs::read_to_string(f.config()).unwrap();
+    config.push_str(
+        "\n[profiles.mixed.aliases]\n\
+         'glm-5.4' = 'glm:glm-5.4'\n\
+         boost = 'glm:glm-5.2-highspeed'\n\
+         waiting = 'openai:gpt-fixture-missing'\n",
+    );
+    fs::write(f.config(), config).unwrap();
+
+    let mixed = json(&f.exec(&["models", "--profile", "mixed", "--json"]), 0);
+    assert_eq!(
+        mixed["slots"],
+        value!({
+            "main": {"configured":"@glm/main", "effective":"@glm/main", "resolved":"glm:glm-5.4"},
+            "subagent": {"configured":"inherit", "effective":"@glm/main", "resolved":"glm:glm-5.4"},
+            "small": {"configured":"@glm/subagent", "effective":"@glm/subagent", "resolved":"glm:glm-5.3"},
+            "fable": {"configured":null, "effective":"@glm/main", "resolved":"glm:glm-5.4"},
+            "opus": {"configured":null, "effective":"@glm/main", "resolved":"glm:glm-5.4"},
+            "sonnet": {"configured":null, "effective":"@glm/main", "resolved":"glm:glm-5.4"},
+            "haiku": {"configured":null, "effective":"@glm/subagent", "resolved":"glm:glm-5.3"}
+        })
+    );
+    let aliases: Vec<_> = mixed["aliases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["alias"].as_str().unwrap(),
+                row["target"].as_str(),
+                row["provider"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        aliases,
+        [
+            ("@claude/default", Some("claude-opus-5-5"), Some("claude")),
+            ("@claude/main", Some("claude-opus-5-5"), Some("claude")),
+            ("@claude/small", Some("claude-haiku-5-5"), Some("claude")),
+            (
+                "@claude/subagent",
+                Some("claude-sonnet-5-5"),
+                Some("claude")
+            ),
+            ("@glm/main", Some("glm:glm-5.4"), Some("glm")),
+            ("@glm/small", Some("glm:glm-5-turbo"), Some("glm")),
+            ("@glm/subagent", Some("glm:glm-5.3"), Some("glm")),
+            ("auto", None, None),
+            ("boost", Some("glm:glm-5.2-highspeed"), Some("glm")),
+            ("glm-5.4", Some("glm:glm-5.4"), Some("glm")),
+            ("haiku", Some("claude-haiku-5-5"), Some("claude")),
+            ("opus", Some("claude-opus-5-5"), Some("claude")),
+            ("sonnet", Some("claude-sonnet-5-5"), Some("claude")),
+            ("waiting", None, None),
+        ]
+    );
+    let glm = json(&f.exec(&["models", "--profile", "glm", "--json"]), 0);
+    assert_eq!(glm["slots"]["sonnet"]["resolved"], "glm:glm-5.3");
+    assert_eq!(glm["aliases"].as_array().unwrap().len(), 3);
+    let text = f.exec(&["models", "--profile", "mixed"]);
+    status(&text, 0);
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains(
+        "\nSlots:\n  main\t@glm/main -> glm:glm-5.4\n  subagent\tinherit -> glm:glm-5.4\n"
+    ));
+    assert!(text.contains("  fable\t(from main) -> glm:glm-5.4\n"));
+    assert!(text.contains("\nAliases:\n"));
+    assert!(text.contains("  @glm/main\t-> glm:glm-5.4\n"));
+}
+
+#[test]
+fn models_apply_launch_environment_overrides_but_profiles_show_stays_configured() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let config = fs::read_to_string(f.config()).unwrap().replace(
+        "subagent = 'inherit', small = '@glm/subagent' }",
+        "subagent = 'inherit', small = '@glm/subagent', fable = '@glm/main' }",
+    );
+    fs::write(f.config(), config).unwrap();
+    let with_overrides = || {
+        let mut command = f.command();
+        command.envs([
+            ("CCPORT_PROFILE", "mixed"),
+            ("CCPORT_MODEL", "@glm/small"),
+            ("CCPORT_SUBAGENT_MODEL", "@glm/subagent"),
+            ("CCPORT_SMALL_MODEL", "@glm/main"),
+            ("CCPORT_DEFAULT_FABLE_MODEL", "@claude/main"),
+            ("CCPORT_DEFAULT_OPUS_MODEL", "openai:gpt-fixture-missing"),
+            ("CCPORT_DEFAULT_SONNET_MODEL", "auto"),
+            ("CCPORT_DEFAULT_HAIKU_MODEL", "haiku"),
+        ]);
+        command
+    };
+    let models = json(
+        &with_overrides()
+            .args(["models", "--json"])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(models["profile"], "mixed");
+    for (slot, configured, resolved) in [
+        ("main", "@glm/small", Some("glm:glm-5-turbo")),
+        ("subagent", "@glm/subagent", Some("glm:glm-5.3")),
+        ("small", "@glm/main", Some("glm:glm-5.4")),
+        ("fable", "@claude/main", Some("claude-opus-5-5")),
+        ("opus", "openai:gpt-fixture-missing", None),
+        ("sonnet", "auto", None),
+        ("haiku", "haiku", Some("claude-haiku-5-5")),
+    ] {
+        assert_eq!(
+            models["slots"][slot],
+            serde_json::json!({
+                "configured": configured, "effective": configured, "resolved": resolved
+            })
+        );
+    }
+    let all = json(
+        &with_overrides()
+            .args(["models", "--all", "--json"])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(all["profiles"][0]["profile"], "glm");
+    assert_eq!(all["profiles"][0]["slots"]["sonnet"]["configured"], "auto");
+    assert!(all["profiles"][0]["slots"]["sonnet"]["resolved"].is_null());
+
+    let args = ["profiles", "show", "mixed"];
+    let shown = with_overrides().args(args).output().unwrap();
+    status(&shown, 0);
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(shown.ends_with("main: @glm/main\nsubagent: inherit\nsmall: @glm/subagent\nfable: @glm/main\nopus: unset\nsonnet: unset\nhaiku: unset\n"));
+    let shown = json(&f.exec(&["profiles", "show", "mixed", "--json"]), 0);
+    assert_eq!(
+        shown["settings"]["slots"],
+        serde_json::json!({
+            "main": "@glm/main", "subagent": "inherit", "small": "@glm/subagent", "fable": "@glm/main"
+        })
+    );
 }
 
 #[test]
@@ -662,6 +889,15 @@ fn siwc_managed_launch_and_delegation_keep_tokens_local_and_bind_resume() {
     );
     // An expired access token can be refreshed on demand; startup only reads the local catalog.
     assert_eq!(catalog["models"][0]["availability"], "needs_credential");
+    assert_eq!(catalog["slots"]["main"]["resolved"], "openai:gpt-fixture-z");
+    assert_eq!(
+        catalog["slots"]["subagent"]["resolved"],
+        "openai:gpt-fixture-z"
+    );
+    assert_eq!(
+        catalog["aliases"],
+        json!([{"alias":"auto", "target":"openai:gpt-fixture-z", "provider":"openai"}])
+    );
 
     let stub = f.script("claude", r#"#!/bin/sh
 set -eu

@@ -69,6 +69,8 @@ ccport doctor --profile openai
 
 認証フローは provider により異なります。GLM API key は対話入力などの対応した安全な手段で設定し、コマンド引数やシェル履歴に置かないでください。`models` と `doctor` は既定ではローカル情報だけを確認します。`models --refresh` は明示的なリモートモデル取得、`doctor --live` は選択済み provider への probe を行うため、通常と異なる通信が発生します。`serve` は前景起動の loopback 専用 proxy です。
 
+`ccport models` では、選択中のプロファイルのモデル一覧に加え、各スロットが解決したモデルと、`@glm/main`・`@glm/subagent`・`@glm/small`・OpenAI の `auto` などのエイリアスを確認できます。`ccport models --all` は既定のプロファイルを変更せず、設定済みの全プロファイルを表示します。`--json` で構造化出力を取得でき、`--refresh` を追加すると OpenAI のモデルキャッシュを認証設定ごとに一度だけ更新します。
+
 ## OpenAI SIWC のプライバシーとアカウント管理
 
 `openai` profile は `source = "siwc"` を使い、独立した `<state_dir>/siwc/` に保存します（directory `0700`、file `0600`）。初回ログインでは OAuth 開始前に `/dev/tty` でプライバシー通知とプラン利用説明を表示し、明示的な同意を得ます。SIWC access / refresh token は ccport 内部に留まり、子プロセスの環境変数やファイルには渡しません。管理起動時は `Using ChatGPT plan` と [Usage ページ](https://chatgpt.com/settings/usage) を表示します。固定の週次リセット周期は約束しません。`auth logout` はローカル session を削除してリモート失効を試みます。`auth logout --forget-registration` はローカル登録も削除します。ローカル logout だけではリモート登録は切断されないため、ChatGPT Settings から対象アプリを切断してください。

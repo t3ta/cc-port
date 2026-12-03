@@ -282,6 +282,14 @@ impl CatalogSnapshot {
         &self.entries
     }
 
+    /// Non-canonical routes and their targets, ordered by alias.
+    pub fn aliases(&self) -> impl Iterator<Item = (&str, &ModelEntry)> {
+        self.routes.iter().filter_map(|(alias, &index)| {
+            let entry = &self.entries[index];
+            (alias != entry.public_id.as_str()).then_some((alias.as_str(), entry))
+        })
+    }
+
     pub fn resolve(&self, requested: &str) -> Result<&ModelEntry, ResolveError> {
         self.routes
             .get(requested)
@@ -301,5 +309,47 @@ impl ModelResolver for CatalogSnapshot {
 
     fn resolve(&self, requested: &str) -> Result<&ModelEntry, ResolveError> {
         self.resolve(requested)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aliases_follow_route_order_and_exclude_canonical_ids() {
+        let entries = crate::providers::glm::catalog_entries(
+            &CredentialProfileId::new("fixture").unwrap(),
+            ModelAvailability::Ready,
+            false,
+        )
+        .unwrap();
+        let snapshot = CatalogSnapshot::new(
+            1,
+            entries,
+            BTreeMap::from([
+                ("zeta".into(), "glm:glm-5.4".parse().unwrap()),
+                ("alpha".into(), "glm:glm-5.3".parse().unwrap()),
+            ]),
+        )
+        .unwrap();
+        let aliases: Vec<_> = snapshot
+            .aliases()
+            .map(|(alias, entry)| {
+                assert!(std::ptr::eq(entry, snapshot.resolve(alias).unwrap()));
+                (alias, entry.public_id.as_str())
+            })
+            .collect();
+        assert_eq!(
+            aliases,
+            [
+                ("@glm/main", "glm:glm-5.4"),
+                ("@glm/small", "glm:glm-5-turbo"),
+                ("@glm/subagent", "glm:glm-5.3"),
+                ("alpha", "glm:glm-5.3"),
+                ("zeta", "glm:glm-5.4"),
+            ]
+        );
+        assert!(snapshot.resolve("glm:glm-5.4").is_ok());
     }
 }
