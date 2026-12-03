@@ -316,13 +316,13 @@ impl Server {
             args.forwarded.extend(["--resume".into(), session.into()]);
             args.resume = true;
         }
-        // Do not share sessions, hooks, or tools. Keep the profile’s permission restrictions.
+        // Do not share sessions, hooks, or MCP servers. Keep the profile’s permission restrictions.
+        // Skill, agent, and command links stay as configured so a delegation does not remove the
+        // ones an interactive launch of the same profile uses; delegated runs load no settings
+        // source, so Claude Code does not read them here.
         let mut sharing = loaded.config.sharing.options(Some(false));
         sharing.hooks = false;
         sharing.memory = false;
-        sharing.skills = false;
-        sharing.agents = false;
-        sharing.commands = false;
         sharing.mcp = false;
         // Resolve executables against the MCP server's startup directory, never the request's cwd.
         let bin = launch::require_claude(app)?;

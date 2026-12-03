@@ -1792,6 +1792,12 @@ printf '{"type":"result","result":"%s %s","session_id":"11111111-2222-3333-4444-
 printf '%s' "$header" > "$HOME/fixture-only-ingress"
 "#);
     let session = "11111111-2222-3333-4444-555555555555";
+    // A delegation must not remove links that an interactive launch of the profile created.
+    fs::create_dir_all(f.root().join(".claude/commands")).unwrap();
+    fs::write(f.root().join(".claude/commands/fixture.md"), "fixture").unwrap();
+    let shared_link = f
+        .root()
+        .join("xdg-config/cc-port/claude/profiles/glm/commands/fixture.md");
     let call = |id, arguments: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"ccport_delegate","arguments":arguments}});
     let packets = [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
@@ -1868,6 +1874,12 @@ printf '%s' "$header" > "$HOME/fixture-only-ingress"
     assert_eq!(payload(6)["session_id"], session);
     assert_eq!(envelopes[7]["error"]["code"], -32602);
     assert_eq!(payload(8)["error"]["code"], "invalid_claude_arguments");
+    assert!(
+        fs::symlink_metadata(&shared_link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     f.assert_temp_clean();
 }
 
