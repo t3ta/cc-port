@@ -313,7 +313,11 @@ fn prepare_locked(
         warn_once(
             &mut warnings,
             "isolated settings.json",
-            "contains reserved keys, so skills, agents, and commands in the profile are not loaded",
+            if has_non_string_env(&dedicated) && !has_reserved_entries(&dedicated) {
+                "has non-string env values, so skills, agents, and commands in the profile are not loaded"
+            } else {
+                "contains reserved keys, so skills, agents, and commands in the profile are not loaded"
+            },
         );
     }
     dedicated.retain(|key, _| key == "model" || !is_reserved_setting(key));
@@ -406,9 +410,11 @@ fn prepare_locked(
 
 /// Whether a settings file must not be read as Claude Code's `user` settings source: it holds
 /// reserved routing or credential entries, enables `bypassPermissions` (which the launcher
-/// rejects), or disables the hooks that guard later changes.
+/// rejects), disables the hooks that guard later changes, or has non-string `env` values, which
+/// Claude Code does not accept and the launcher otherwise converts to strings.
 fn blocks_user_source(settings: &Map<String, Value>) -> bool {
     has_reserved_entries(settings)
+        || has_non_string_env(settings)
         || settings
             .get("permissions")
             .and_then(|permissions| permissions.get("defaultMode"))
@@ -430,6 +436,13 @@ pub(crate) fn user_source_still_safe(path: &Path) -> bool {
         !blocks_user_source(&settings)
             && super::stage::validate(Value::Object(settings), None).is_ok()
     })
+}
+
+fn has_non_string_env(settings: &Map<String, Value>) -> bool {
+    settings
+        .get("env")
+        .and_then(Value::as_object)
+        .is_some_and(|env| env.values().any(|value| !value.is_string()))
 }
 
 fn has_reserved_entries(settings: &Map<String, Value>) -> bool {
@@ -1825,6 +1838,21 @@ mod tests {
                     .any(|warning| warning.reason.contains("reserved keys"))
             );
         }
+        // Claude Code wants string env values; the generated overlay converts the others.
+        write_json(
+            &settings,
+            serde_json::json!({"env":{"FEATURE_ENABLED":true,"RETRIES":3}}),
+        );
+        let result = prepare(&profile, &shared, &project, &ShareOptions::default()).unwrap();
+        assert!(!result.user_source);
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("non-string env"))
+        );
+        assert_eq!(result.overlay["env"]["RETRIES"], 3);
+        assert!(!user_source_still_safe(&settings));
     }
 
     #[test]
