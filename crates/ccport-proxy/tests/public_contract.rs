@@ -141,6 +141,12 @@ fn catalog_has_stable_routes_and_does_not_invent_ids() {
         resolver.resolve("claude-unknown"),
         Err(ResolveError::UnknownModel)
     );
+    for id in ["claude-unknown", "glm:glm-unlisted", "glm:glm-hidden"] {
+        assert_eq!(
+            snapshot.resolve_effective(id),
+            Err(ResolveError::UnknownModel)
+        );
+    }
     assert!(CatalogSnapshot::new(10, vec![listed.clone(), listed], BTreeMap::new()).is_err());
     assert!(
         CatalogSnapshot::new(
@@ -239,6 +245,10 @@ async fn providers_keep_credential_management_separate() {
     assert_eq!(handle.addr().ip(), DEFAULT_LISTEN_ADDR.ip());
     assert_ne!(handle.addr().port(), 0);
     assert!(handle.catalog().entries().is_empty());
+    assert_eq!(
+        handle.catalog().resolve_effective("openai:gpt-9.9"),
+        Err(ResolveError::UnknownModel)
+    );
     assert!(
         runtime
             .catalog(&ResolveOptions {

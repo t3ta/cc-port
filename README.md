@@ -178,7 +178,9 @@ sonnet = 'glm:glm-5.4'
 haiku = 'glm:glm-5.4'
 ```
 
-`CCPORT_DEFAULT_FABLE_MODEL`, `CCPORT_DEFAULT_OPUS_MODEL`, `CCPORT_DEFAULT_SONNET_MODEL`, and `CCPORT_DEFAULT_HAIKU_MODEL` take precedence over the corresponding TOML settings. If neither is set, `fable` / `opus` use `main`, `sonnet` uses `subagent` (`main` when `inherit` is set), and `haiku` uses `small`. Check model IDs with `ccport models --profile mixed`. Unknown IDs and providers not allowed for the profile cause a startup error.
+`CCPORT_DEFAULT_FABLE_MODEL`, `CCPORT_DEFAULT_OPUS_MODEL`, `CCPORT_DEFAULT_SONNET_MODEL`, and `CCPORT_DEFAULT_HAIKU_MODEL` take precedence over the corresponding TOML settings. If neither is set, `fable` / `opus` use `main`, `sonnet` uses `subagent` (`main` when `inherit` is set), and `haiku` uses `small`. Check the local catalog and resolved slots with `ccport models --profile mixed`.
+
+On a profile that includes Claude, any canonical `claude-*` ID can be used in a slot or with `--model` without a catalog update, unless `claude_models` sets an explicit allowlist. GLM profiles likewise accept canonical `glm:glm-*` IDs, except `glm:glm-5.2-highspeed`, which requires an alias targeting it as an opt-in. Unlisted IDs are passed to the provider without confirming that the provider offers them. For an unlisted GLM model in direct mode, pass `--effort none` because its supported effort levels are unknown. OpenAI models still come only from the refreshed SIWC catalog.
 
 Cached OpenAI models that advertise priority processing also appear as `openai:<slug>-fast`. If tier metadata is missing, ccport still offers the variant. It calls the same upstream model with `service_tier = "priority"` in the Responses request, for example `sonnet = 'openai:gpt-6-luna-fast'`. Server-listed slugs are never overwritten, and slugs already ending in `-fast` get no variant. With Sign in with ChatGPT, the upstream response can report `service_tier = "default"` even when `"priority"` was requested. Check the [Usage page](https://chatgpt.com/settings/usage) to see how requests count against your plan.
 

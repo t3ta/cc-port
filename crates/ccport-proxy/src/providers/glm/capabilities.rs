@@ -6,7 +6,7 @@ use crate::{
     ModelVisibility, ProviderId, ProxyError, PublicModelId,
 };
 
-use super::TABLE_JSON;
+use super::{HIGHSPEED_MODEL, TABLE_JSON};
 
 pub(super) fn version() -> Result<u32, ProxyError> {
     serde_json::from_str::<serde_json::Value>(TABLE_JSON)
@@ -42,7 +42,7 @@ pub(super) fn entries(
         let id = row.get("id").and_then(serde_json::Value::as_str).ok_or(
             ProxyError::InvalidConfiguration("invalid_glm_capability_table"),
         )?;
-        if id == "glm-5.2-highspeed" && !allow_highspeed {
+        if id == HIGHSPEED_MODEL && !allow_highspeed {
             continue;
         }
         let context = positive(row, "context")?;

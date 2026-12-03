@@ -168,9 +168,10 @@ impl Dispatch for Gateway {
                 "Resolve the role to a public model ID on the client.",
             );
         }
-        let Ok(entry) = snapshot.resolve(&requested) else {
+        let Ok(entry) = snapshot.resolve_effective(&requested) else {
             return failure_response(ProviderFailure::UnknownModel);
         };
+        let entry = entry.as_ref();
         let Some(backend) = self.backends.get(&entry.provider) else {
             return failure_response(ProviderFailure::UnknownModel);
         };

@@ -155,9 +155,8 @@ fn render_slots(
         .assignments()
         .into_iter()
         .map(|slot| {
-            let resolved = resolve_model(policy, snapshot, slot.effective)
-                .ok()
-                .map(|entry| entry.public_id.as_str());
+            let entry = resolve_model(policy, snapshot, slot.effective).ok();
+            let resolved = entry.as_deref().map(|entry| entry.public_id.as_str());
             let _ = write!(text, "  {}\t", slot.name);
             if let Some(configured) = slot.configured {
                 let _ = write!(text, "{configured}");
@@ -192,8 +191,12 @@ fn render_aliases(
             .entry(alias.as_str())
             .or_insert_with(|| snapshot.resolve(alias).ok());
     }
-    if policy.allowed.contains(&ProviderId::OpenAi) {
-        aliases.insert("auto", resolve_model(policy, snapshot, "auto").ok());
+    let auto = policy
+        .allowed
+        .contains(&ProviderId::OpenAi)
+        .then(|| resolve_model(policy, snapshot, "auto").ok());
+    if let Some(entry) = &auto {
+        aliases.insert("auto", entry.as_deref());
     }
     if !aliases.is_empty() {
         let _ = writeln!(text, "\nAliases:");

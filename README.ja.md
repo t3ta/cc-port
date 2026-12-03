@@ -176,7 +176,9 @@ sonnet = 'glm:glm-5.4'
 haiku = 'glm:glm-5.4'
 ```
 
-`CCPORT_DEFAULT_FABLE_MODEL`・`CCPORT_DEFAULT_OPUS_MODEL`・`CCPORT_DEFAULT_SONNET_MODEL`・`CCPORT_DEFAULT_HAIKU_MODEL` は対応する TOML 設定より優先します。どちらも指定しなければ、`fable` / `opus` は `main`、`sonnet` は `subagent`（`inherit` なら `main`）、`haiku` は `small` を使います。モデル ID は `ccport models --profile mixed` で確認できます。未知の ID や、そのプロファイルで許可していないプロバイダーは起動時にエラーになります。
+`CCPORT_DEFAULT_FABLE_MODEL`・`CCPORT_DEFAULT_OPUS_MODEL`・`CCPORT_DEFAULT_SONNET_MODEL`・`CCPORT_DEFAULT_HAIKU_MODEL` は対応する TOML 設定より優先します。どちらも指定しなければ、`fable` / `opus` は `main`、`sonnet` は `subagent`（`inherit` なら `main`）、`haiku` は `small` を使います。ローカルカタログとスロットの解決結果は `ccport models --profile mixed` で確認できます。
+
+Claude を含むプロファイルでは、`claude_models` で許可リストを指定していなければ、カタログの更新を待たずに正規形式の `claude-*` ID をスロットや `--model` に指定できます。GLM を含むプロファイルも正規形式の `glm:glm-*` ID を受け付けます。ただし、`glm:glm-5.2-highspeed` は、この ID を指すエイリアスを設定して明示的に有効化する必要があります。カタログにない ID は、利用可否を確認せずにプロバイダーへ渡します。カタログにない GLM モデルをダイレクトモードで使う場合は、対応する effort レベルが不明なため `--effort none` を指定してください。OpenAI モデルは引き続き、更新した SIWC カタログに基づいて解決します。
 
 キャッシュ済みの OpenAI モデルのうち、優先処理に対応するものは `openai:<slug>-fast` としても表示されます。対応情報がない場合も従来どおり `-fast` を表示します。同じ上流モデルを呼び、Responses リクエストに `service_tier = "priority"` を付けます（例：`sonnet = 'openai:gpt-6-luna-fast'`）。サーバーが掲載した slug は上書きせず、すでに `-fast` で終わる slug からは派生させません。Sign in with ChatGPT では `"priority"` を要求しても、上流の応答が `service_tier = "default"` を返すことがあります。プランの利用量への計上は [Usage ページ](https://chatgpt.com/settings/usage)で確認してください。
 

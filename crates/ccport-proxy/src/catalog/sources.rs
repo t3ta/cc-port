@@ -3,6 +3,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use super::DynamicModelBinding;
 use crate::providers::{
     glm,
     openai::storage::{CachedModel, PersistedModels},
@@ -18,6 +19,7 @@ const FAST_SUFFIX: &str = "-fast";
 
 pub(crate) const CLAUDE_MODELS: &[&str] = &[
     "claude-fable-5-1",
+    "claude-fable-5-2",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",
@@ -31,8 +33,13 @@ pub(crate) fn build(
 ) -> Result<CatalogSnapshot, ProxyError> {
     let mut aliases = policy.aliases.clone();
     let mut entries = Vec::new();
+    let mut dynamic_models = BTreeMap::new();
     for (&provider, profile) in &policy.bindings {
         let status = statuses[&provider];
+        let dynamic_binding = || DynamicModelBinding {
+            credential_profile: profile.clone(),
+            availability: status,
+        };
         match provider {
             ProviderId::OpenAi => {
                 if let Some((_, cache)) = openai {
@@ -63,20 +70,36 @@ pub(crate) fn build(
                 }
             }
             ProviderId::Claude => {
-                claude_entries(&mut entries, profile, status, policy, claude_models)?
+                claude_entries(&mut entries, profile, status, policy, claude_models)?;
+                if claude_models.is_none() {
+                    dynamic_models.insert(provider, dynamic_binding());
+                }
             }
             ProviderId::Glm => {
                 let highspeed = policy
                     .aliases
                     .values()
-                    .any(|id| id.as_str() == "glm:glm-5.2-highspeed");
+                    .any(|id| id.as_str().strip_prefix("glm:") == Some(glm::HIGHSPEED_MODEL));
                 let models = glm::catalog_entries(profile, status, highspeed)?;
                 for entry in &models {
                     if entry.visibility == ModelVisibility::Listed {
                         add_alias(&mut aliases, &entry.upstream_id, entry.public_id.clone())?;
                     }
                 }
+                let binding = dynamic_binding();
+                let targets: BTreeSet<_> = policy
+                    .aliases
+                    .values()
+                    .filter(|id| id.provider() == ProviderId::Glm)
+                    .filter(|id| !models.iter().any(|entry| &entry.public_id == *id))
+                    .collect();
+                entries.extend(
+                    targets
+                        .into_iter()
+                        .filter_map(|id| binding.entry(id.clone())),
+                );
                 entries.extend(models);
+                dynamic_models.insert(provider, binding);
             }
         }
     }
@@ -85,6 +108,7 @@ pub(crate) fn build(
         id.provider() != ProviderId::OpenAi || entries.iter().any(|row| &row.public_id == id)
     });
     let mut snapshot = CatalogSnapshot::new(0, entries, aliases)?;
+    snapshot.dynamic_models = dynamic_models;
     if let Some((binding, cache)) = openai {
         let names = openai_rows(cache)
             .into_iter()
@@ -213,6 +237,52 @@ mod tests {
                 .collect(),
             observed_at: SystemTime::now(),
         }
+    }
+
+    #[test]
+    fn configured_glm_aliases_can_share_an_unlisted_target() {
+        let policy = ProfileRoutingPolicy {
+            name: "fixture".parse().unwrap(),
+            mode: crate::RoutingMode::Single(ProviderId::Glm),
+            allowed: [ProviderId::Glm].into(),
+            bindings: [(ProviderId::Glm, "fixture".parse().unwrap())].into(),
+            aliases: ["next", "preview"]
+                .into_iter()
+                .map(|alias| (alias.into(), "glm:glm-9.9".parse().unwrap()))
+                .collect(),
+            reasoning: crate::ReasoningPortability::Off,
+            images: crate::ImagePruning::Off,
+        };
+        let statuses = [(ProviderId::Glm, ModelAvailability::NeedsCredential)].into();
+        let snapshot = build(&policy, &statuses, None, None).unwrap();
+        let canonical = snapshot.resolve("glm:glm-9.9").unwrap();
+        assert_eq!(canonical.availability, ModelAvailability::NeedsCredential);
+        assert_eq!(canonical.source, ModelSource::Profile);
+        assert_eq!(snapshot.resolve("next"), Ok(canonical));
+        assert_eq!(snapshot.resolve("preview"), Ok(canonical));
+        assert_eq!(
+            snapshot.resolve_effective("glm-9.9"),
+            Err(crate::ResolveError::UnknownModel)
+        );
+        assert_eq!(
+            snapshot
+                .resolve_effective("glm:glm-9.8")
+                .unwrap()
+                .capabilities,
+            canonical.capabilities
+        );
+        let mut static_only = snapshot.clone();
+        static_only.dynamic_models.clear();
+        assert!(!snapshot.same_contents(&static_only));
+
+        let mut invalid_policy = policy;
+        invalid_policy
+            .aliases
+            .insert("invalid".into(), "glm:not-glm".parse().unwrap());
+        assert!(matches!(
+            build(&invalid_policy, &statuses, None, None),
+            Err(ProxyError::InvalidConfiguration("unknown_alias_target"))
+        ));
     }
 
     #[test]
