@@ -197,8 +197,10 @@ fn evaluate_user_settings(event: Option<&Value>, guarded: Option<&Path>) -> Resp
     }) else {
         return user_settings_denied();
     };
-    if event.get("source").and_then(Value::as_str) != Some("user_settings") {
-        return allow();
+    match event.get("source").and_then(Value::as_str) {
+        Some("user_settings") => (),
+        Some(_) => return allow(),
+        None => return user_settings_denied(),
     }
     match guarded.filter(|path| path.is_absolute()) {
         Some(path) if crate::launch::settings::user_source_still_safe(path) => allow(),
@@ -402,6 +404,16 @@ mod tests {
         let project = json!({"hook_event_name": CONFIG_CHANGE, "source": "project_settings"});
         assert_eq!(decision(Some(&project), Some(&settings)), None);
         assert_eq!(decision(None, Some(&settings)).as_deref(), Some("block"));
+        for malformed in [
+            json!({"hook_event_name": CONFIG_CHANGE}),
+            json!({"hook_event_name": CONFIG_CHANGE, "source": null}),
+            json!({"hook_event_name": CONFIG_CHANGE, "source": 1}),
+        ] {
+            assert_eq!(
+                decision(Some(&malformed), Some(&settings)).as_deref(),
+                Some("block")
+            );
+        }
         assert_eq!(decision(Some(&change), None).as_deref(), Some("block"));
         assert_eq!(
             decision(Some(&change), Some(Path::new("relative.json"))).as_deref(),
