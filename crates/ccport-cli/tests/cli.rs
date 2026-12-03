@@ -1756,6 +1756,22 @@ fn launch_loads_profile_assets_and_shares_user_mcp_only_when_enabled() {
         ["--mcp-config", canonical.to_str().unwrap()]
     ));
 
+    let output = fixture
+        .command()
+        .env("CCPORT_PROFILE", "glm")
+        .env("CCPORT_CLAUDE_BIN", &stub)
+        .args(["--settings", r#"{"disableAllHooks":true}"#])
+        .output()
+        .unwrap();
+    status(&output, 0);
+    let argv = String::from_utf8(output.stdout).unwrap();
+    assert!(has_pair(&argv, ["--setting-sources", ""]));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("disable hooks")
+    );
+
     fs::write(
         profile.join("settings.json"),
         r#"{"apiKeyHelper":"fixture"}"#,

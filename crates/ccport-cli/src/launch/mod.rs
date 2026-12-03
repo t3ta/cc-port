@@ -345,6 +345,20 @@ fn build_command(
     if delegation_policy {
         crate::commands::hook::install(&mut overlay, app.env)?;
     }
+    let hooks_disabled = ["disableAllHooks", "allowManagedHooksOnly"]
+        .iter()
+        .any(|key| {
+            overlay
+                .get(*key)
+                .is_some_and(|value| value.as_bool() != Some(false))
+        });
+    if user_source && hooks_disabled {
+        // The guard below could not run, so keep the profile from being a live settings source.
+        eprintln!(
+            "ccport: warning: launch settings disable hooks, so skills, agents, and commands in the profile are not loaded"
+        );
+        user_source = false;
+    }
     if user_source {
         // Claude Code reloads user settings during a session; re-check each change.
         crate::commands::hook::install_user_settings_guard(

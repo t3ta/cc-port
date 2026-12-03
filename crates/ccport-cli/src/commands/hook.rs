@@ -173,7 +173,8 @@ pub(crate) fn install_user_settings_guard(overlay: &mut Value, settings: &Path) 
         .ok_or_else(guard_error)?
         .push(json!({
             "matcher": "user_settings",
-            "hooks": [{"type":"command","command":command,"timeout":10}]
+            // Block the change when the guard cannot run or times out (Claude Code v2.1.295+).
+            "hooks": [{"type":"command","command":command,"timeout":10,"onFailure":"block"}]
         }));
     Ok(())
 }
@@ -415,6 +416,7 @@ mod tests {
             .unwrap();
         let rule = &overlay["hooks"]["ConfigChange"][0];
         assert_eq!(rule["matcher"], "user_settings");
+        assert_eq!(rule["hooks"][0]["onFailure"], "block");
         let command = rule["hooks"][0]["command"].as_str().unwrap();
         assert!(command.starts_with("CCPORT_GUARDED_SETTINGS='/fixture/it'\\''s/settings.json' "));
         assert!(command.ends_with(" __hook user-settings"));
