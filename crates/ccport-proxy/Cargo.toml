@@ -18,7 +18,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 ring = "0.17"
 secrecy.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "0.10"
 thiserror.workspace = true
 tiktoken-rs = { version = "0.12", default-features = false }

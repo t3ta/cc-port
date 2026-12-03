@@ -812,6 +812,7 @@ async fn post_login_refresh(
                 .filter(|entry| {
                     entry.provider == ProviderId::OpenAi
                         && entry.visibility == ModelVisibility::Listed
+                        && entry.service_tier.is_none()
                 })
                 .count();
             RefreshResult::Refreshed(count)
@@ -911,6 +912,7 @@ mod tests {
             CatalogSnapshot, CredentialProfileId, DiagnosticReport, Freshness, LogoutOptions,
             LogoutOutcome, ModelAvailability, ModelCapabilities, ModelEntry, ModelLane,
             ModelSource, OwnedBackend, ProbeReport, ProbeRequest, PublicModelId, RoutingMode,
+            ServiceTier,
         };
         use std::{
             collections::BTreeMap,
@@ -1011,10 +1013,20 @@ mod tests {
             visibility: ModelVisibility::Listed,
         };
 
+        let fast_entry = ModelEntry {
+            public_id: PublicModelId::new("openai:gpt-6.2-sol-fast").unwrap(),
+            service_tier: Some(ServiceTier::Priority),
+            ..entry.clone()
+        };
+        let server_listed_fast = ModelEntry {
+            public_id: PublicModelId::new("openai:server-listed-fast").unwrap(),
+            upstream_id: "server-listed-fast".into(),
+            ..entry.clone()
+        };
         let ok_runtime = FakeRuntime {
             refreshes: AtomicUsize::new(0),
             fail_refresh: false,
-            models: vec![entry],
+            models: vec![entry, server_listed_fast, fast_entry],
         };
         // Non-usable status (e.g. missing direct scope) must NOT call refresh_catalog.
         assert_eq!(
@@ -1030,7 +1042,7 @@ mod tests {
         );
         assert_eq!(ok_runtime.refreshes.load(Ordering::SeqCst), 0);
 
-        // Usable OpenAI login refreshes and reports listed model count.
+        // Count server-listed models, including any that already end in -fast.
         assert_eq!(
             post_login_refresh(
                 &ok_runtime,
@@ -1040,7 +1052,7 @@ mod tests {
                 None,
             )
             .await,
-            RefreshResult::Refreshed(1)
+            RefreshResult::Refreshed(2)
         );
         assert_eq!(ok_runtime.refreshes.load(Ordering::SeqCst), 1);
 

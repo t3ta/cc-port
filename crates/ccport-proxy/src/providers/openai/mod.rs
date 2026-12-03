@@ -12,6 +12,7 @@ use std::{
 
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -486,16 +487,30 @@ fn permits_api(session: &SiwcCredential) -> bool {
 
 fn parse_models(bytes: &[u8]) -> Option<Vec<CachedModel>> {
     #[derive(Deserialize)]
-    struct Models {
-        models: Vec<Row>,
+    struct Models<'a> {
+        #[serde(borrow)]
+        models: Vec<Row<'a>>,
     }
     #[derive(Deserialize)]
-    struct Row {
+    struct Row<'a> {
         visibility: String,
         slug: Option<String>,
         display_name: Option<String>,
+        #[serde(borrow)]
+        service_tiers: Option<&'a RawValue>,
+        #[serde(borrow)]
+        additional_speed_tiers: Option<&'a RawValue>,
     }
-    let models: Models = serde_json::from_slice(bytes).ok()?;
+    #[derive(Deserialize)]
+    struct Tier {
+        id: String,
+    }
+
+    fn tier_entries(raw: Option<&RawValue>) -> Option<Vec<&RawValue>> {
+        serde_json::from_str(raw?.get()).ok()
+    }
+
+    let models: Models<'_> = serde_json::from_slice(bytes).ok()?;
     let mut result = Vec::new();
     let mut seen = BTreeSet::new();
     for row in models
@@ -516,7 +531,88 @@ fn parse_models(bytes: &[u8]) -> Option<Vec<CachedModel>> {
         if !seen.insert(slug.clone()) {
             return None;
         }
-        result.push(CachedModel { slug, display_name });
+        // Parse optional metadata independently of the catalog and ignore invalid entries.
+        let service_tiers = tier_entries(row.service_tiers);
+        let speed_tiers = tier_entries(row.additional_speed_tiers);
+        let is_priority = |id: &str| matches!(id, "priority" | "fast");
+        let supports_priority = (service_tiers.is_some() || speed_tiers.is_some()).then(|| {
+            service_tiers.into_iter().flatten().any(|tier| {
+                let json = tier.get();
+                json.starts_with('{')
+                    && serde_json::from_str::<Tier>(json).is_ok_and(|tier| is_priority(&tier.id))
+            }) || speed_tiers.into_iter().flatten().any(|tier| {
+                serde_json::from_str::<String>(tier.get()).is_ok_and(|id| is_priority(&id))
+            })
+        });
+        result.push(CachedModel {
+            slug,
+            display_name,
+            supports_priority,
+        });
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn parses_optional_priority_tier_metadata() {
+        for (extra, expected) in [
+            (
+                json!({"service_tiers": [{"id": "priority", "name": "Fast"}]}),
+                Some(true),
+            ),
+            (json!({"service_tiers": [{"id": "fast"}]}), Some(true)),
+            (json!({"service_tiers": []}), Some(false)),
+            (json!({"service_tiers": [["priority"]]}), Some(false)),
+            (json!({"additional_speed_tiers": ["fast"]}), Some(true)),
+            (
+                json!({"service_tiers": [], "additional_speed_tiers": ["priority"]}),
+                Some(true),
+            ),
+            (
+                json!({"service_tiers": {"id": "priority"}, "additional_speed_tiers": ["standard"]}),
+                Some(false),
+            ),
+            (
+                json!({"service_tiers": [false, {"id": 1}, {"id": "priority"}]}),
+                Some(true),
+            ),
+            (
+                json!({"service_tiers": {"id": "priority"}, "additional_speed_tiers": false}),
+                None,
+            ),
+            (json!({}), None),
+        ] {
+            let mut row =
+                json!({"visibility": "list", "slug": "fixture", "display_name": "Fixture"});
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let bytes = serde_json::to_vec(&json!({"models": [row]})).unwrap();
+            let models = parse_models(&bytes).unwrap();
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0].slug, "fixture");
+            assert_eq!(models[0].supports_priority, expected, "{extra}");
+        }
+    }
+
+    #[test]
+    fn deeply_nested_optional_tier_metadata_does_not_break_catalog_parsing() {
+        let nested = format!("{}1e999{}", "[".repeat(256), "]".repeat(256));
+        let bytes = format!(
+            r#"{{"models":[
+                {{"visibility":"list","slug":"fixture-a","display_name":"A","service_tiers":{{"extra":{nested}}}}},
+                {{"visibility":"list","slug":"fixture-b","display_name":"B","service_tiers":[{nested}, {{"id":"priority","extra":{nested}}}]}}
+            ]}}"#
+        );
+        let models = parse_models(bytes.as_bytes()).unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].supports_priority, None);
+        assert_eq!(models[1].supports_priority, Some(true));
+    }
 }
