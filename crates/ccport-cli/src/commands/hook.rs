@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -10,6 +11,7 @@ const ALLOWED_AGENTS: &str = "CCPORT_DELEGATION_AGENTS";
 const MAX_DEPTH: &str = "CCPORT_DELEGATION_MAX_DEPTH";
 const PRE_TOOL_USE: &str = "PreToolUse";
 const CONFIG_CHANGE: &str = "ConfigChange";
+const GUARDED_SETTINGS: &str = "CCPORT_GUARDED_SETTINGS";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Policy {
@@ -132,6 +134,82 @@ pub(crate) fn install(
         rules.push(rule);
     }
     Ok(())
+}
+
+fn shell_quote(text: &str) -> Option<String> {
+    (!text.chars().any(char::is_control)).then(|| format!("'{}'", text.replace('\'', "'\\''")))
+}
+
+/// Registers a `ConfigChange` hook that blocks user settings changes which would add reserved
+/// keys to the profile's settings.json while Claude Code reads it as the `user` source.
+pub(crate) fn install_user_settings_guard(overlay: &mut Value, settings: &Path) -> Result<()> {
+    let guard_error = || {
+        CliError::invalid(
+            "invalid_settings_guard",
+            "Could not register the settings change guard",
+        )
+    };
+    let executable = std::env::current_exe().map_err(|_| guard_error())?;
+    let shell_path = executable
+        .to_str()
+        .and_then(shell_quote)
+        .ok_or_else(guard_error)?;
+    let guarded = settings
+        .to_str()
+        .filter(|_| settings.is_absolute())
+        .and_then(shell_quote)
+        .ok_or_else(guard_error)?;
+    let command = format!("{GUARDED_SETTINGS}={guarded} {shell_path} __hook user-settings");
+    overlay
+        .as_object_mut()
+        .ok_or_else(guard_error)?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(guard_error)?
+        .entry(CONFIG_CHANGE)
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(guard_error)?
+        .push(json!({
+            "matcher": "user_settings",
+            "hooks": [{"type":"command","command":command,"timeout":10}]
+        }));
+    Ok(())
+}
+
+/// Never fails: any input or configuration problem blocks the change instead.
+pub(crate) fn run_user_settings(input: impl Read) -> Response {
+    let mut bytes = Vec::new();
+    let read = input.take(MAX_INPUT + 1).read_to_end(&mut bytes);
+    let event = read
+        .ok()
+        .filter(|_| bytes.len() as u64 <= MAX_INPUT)
+        .and_then(|_| serde_json::from_slice::<Value>(&bytes).ok());
+    let guarded = std::env::var_os(GUARDED_SETTINGS);
+    evaluate_user_settings(event.as_ref(), guarded.as_deref().map(Path::new))
+}
+
+fn evaluate_user_settings(event: Option<&Value>, guarded: Option<&Path>) -> Response {
+    let Some(event) = event.filter(|event| {
+        event.get("hook_event_name").and_then(Value::as_str) == Some(CONFIG_CHANGE)
+    }) else {
+        return user_settings_denied();
+    };
+    if event.get("source").and_then(Value::as_str) != Some("user_settings") {
+        return allow();
+    }
+    match guarded.filter(|path| path.is_absolute()) {
+        Some(path) if crate::launch::settings::user_source_still_safe(path) => allow(),
+        _ => user_settings_denied(),
+    }
+}
+
+fn user_settings_denied() -> Response {
+    hook_response(
+        json!({"decision": "block", "reason": "ccport blocked a profile settings change that adds reserved keys"}),
+        0,
+    )
 }
 
 pub(crate) fn run(input: impl Read) -> Result<Response> {
@@ -290,6 +368,57 @@ mod tests {
         let mut bytes = Vec::new();
         response.output.write(&mut bytes).unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn user_settings_guard_blocks_reserved_keys_and_fails_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings = temp.path().join("settings.json");
+        let change = json!({"hook_event_name": CONFIG_CHANGE, "source": "user_settings"});
+        let decision = |event: Option<&Value>, path: Option<&Path>| {
+            output(evaluate_user_settings(event, path))
+                .get("decision")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        // A missing file and harmless keys are allowed.
+        assert_eq!(decision(Some(&change), Some(&settings)), None);
+        std::fs::write(&settings, br#"{"theme":"dark","model":"opus"}"#).unwrap();
+        assert_eq!(decision(Some(&change), Some(&settings)), None);
+        for unsafe_settings in [
+            &br#"{"apiKeyHelper":"fixture"}"#[..],
+            br#"{"env":{"ANTHROPIC_BASE_URL":"http://fixture.invalid"}}"#,
+            br#"{"disableAllHooks":true}"#,
+            br#"{not json"#,
+        ] {
+            std::fs::write(&settings, unsafe_settings).unwrap();
+            assert_eq!(
+                decision(Some(&change), Some(&settings)).as_deref(),
+                Some("block")
+            );
+        }
+        // Other sources pass through; malformed events and missing configuration block.
+        let project = json!({"hook_event_name": CONFIG_CHANGE, "source": "project_settings"});
+        assert_eq!(decision(Some(&project), Some(&settings)), None);
+        assert_eq!(decision(None, Some(&settings)).as_deref(), Some("block"));
+        assert_eq!(decision(Some(&change), None).as_deref(), Some("block"));
+        assert_eq!(
+            decision(Some(&change), Some(Path::new("relative.json"))).as_deref(),
+            Some("block")
+        );
+    }
+
+    #[test]
+    fn user_settings_guard_is_registered_for_user_settings_changes() {
+        let mut overlay = json!({"hooks":{"ConfigChange":[]}});
+        install_user_settings_guard(&mut overlay, Path::new("/fixture/it's/settings.json"))
+            .unwrap();
+        let rule = &overlay["hooks"]["ConfigChange"][0];
+        assert_eq!(rule["matcher"], "user_settings");
+        let command = rule["hooks"][0]["command"].as_str().unwrap();
+        assert!(command.starts_with("CCPORT_GUARDED_SETTINGS='/fixture/it'\\''s/settings.json' "));
+        assert!(command.ends_with(" __hook user-settings"));
+        assert!(install_user_settings_guard(&mut overlay, Path::new("relative.json")).is_err());
     }
 
     #[test]

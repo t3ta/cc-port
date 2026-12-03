@@ -293,7 +293,7 @@ fn prepare_locked(
         read_settings(&dedicated_path).map_err(|error| error.at("isolated settings.json"))?;
     // Claude Code reads the profile's settings.json unfiltered when it is a settings source.
     // `model` is safe because the launcher always passes --model, which takes precedence.
-    let user_source = !has_reserved_entries(&dedicated);
+    let user_source = !blocks_user_source(&dedicated);
     if !user_source {
         warn_once(
             &mut warnings,
@@ -384,6 +384,25 @@ fn prepare_locked(
         user_source,
         mcp_config: None,
     })
+}
+
+/// Whether a settings file must not be read as Claude Code's `user` settings source: it holds
+/// reserved routing or credential entries, or it disables the hooks that guard later changes.
+fn blocks_user_source(settings: &Map<String, Value>) -> bool {
+    has_reserved_entries(settings)
+        || ["disableAllHooks", "allowManagedHooksOnly"]
+            .iter()
+            .any(|key| {
+                settings
+                    .get(*key)
+                    .is_some_and(|value| value != &Value::Bool(false))
+            })
+}
+
+/// Re-checks the profile's settings.json when Claude Code reports a change during a session.
+/// Unreadable or malformed files are treated as unsafe so the change is blocked.
+pub(crate) fn user_source_still_safe(path: &Path) -> bool {
+    read_settings(path).is_ok_and(|settings| !blocks_user_source(&settings))
 }
 
 fn has_reserved_entries(settings: &Map<String, Value>) -> bool {

@@ -196,6 +196,7 @@ pub(crate) enum SkillScope {
 #[derive(Subcommand)]
 pub(crate) enum Hook {
     Delegation,
+    UserSettings,
 }
 
 pub(crate) enum Dispatch {

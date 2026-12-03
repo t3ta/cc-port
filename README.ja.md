@@ -157,7 +157,7 @@ Claude Code の設定分離は OS sandbox ではありません。共有元か�
 | `skills`・`agents`・`commands` | `true` | 共有元の `skills/`・`agents/`・`commands/` の各項目をプロファイルにリンクします。 |
 | `mcp` | `false` | Claude Code のグローバル設定にあるユーザースコープの `mcpServers` を `--mcp-config` で渡します。対象は `<共有元>/.claude.json`、既定の `~/.claude` なら `~/.claude.json` です。サーバー定義にトークンが含まれることがあるため、ファイルはコピーせずパスを渡します。ローカルスコープ（`--scope user` を付けずに `claude mcp add` したもの）は共有しません。現在のプロジェクトにローカルスコープのサーバーがあれば警告を表示します。OAuth を使うサーバーはプロファイル内で認証し直す必要があります。 |
 
-プロファイル自身の `settings.json` に予約キー（`apiKeyHelper` や `env` 内の `ANTHROPIC_*` など）がある場合、Claude Code がそれをそのまま読むことになるため、ccport は設定の読み込み元をすべて無効にして警告を表示します。このときプロファイルの skills・agents・commands は読み込まれません。プロジェクトの設定・skills・`.mcp.json` は読み込みません。`ccport mcp` による委譲は、常に設定の読み込み元と MCP サーバーなしで実行します。Anthropic アカウントでのログインに依存する組み込み機能や claude.ai のコネクタは、通常の Claude Code と異なる場合があります。
+プロファイル自身の `settings.json` に予約キー（`apiKeyHelper` や `env` 内の `ANTHROPIC_*` など）がある場合、Claude Code がそれをそのまま読むことになるため、ccport は設定の読み込み元をすべて無効にして警告を表示します。このときプロファイルの skills・agents・commands は読み込まれません。hooks を無効にする設定（`disableAllHooks`・`allowManagedHooksOnly`）も同じ扱いです。Claude Code はセッション中にユーザー設定を読み込み直すため、ccport はそのファイルに予約キーを加える変更を止める `ConfigChange` フックも登録します。プロジェクトの設定・skills・`.mcp.json` は読み込みません。`ccport mcp` による委譲は、常に設定の読み込み元と MCP サーバーなしで実行します。Anthropic アカウントでのログインに依存する組み込み機能や claude.ai のコネクタは、通常の Claude Code と異なる場合があります。
 
 ### モデルスロットの個別割り当て
 

@@ -345,6 +345,13 @@ fn build_command(
     if delegation_policy {
         crate::commands::hook::install(&mut overlay, app.env)?;
     }
+    if user_source {
+        // Claude Code reloads user settings during a session; re-check each change.
+        crate::commands::hook::install_user_settings_guard(
+            &mut overlay,
+            &config_dir.join("settings.json"),
+        )?;
+    }
     let files = stage::SessionFiles::new()?;
     let mut args = vec![
         OsString::from("--setting-sources"),
