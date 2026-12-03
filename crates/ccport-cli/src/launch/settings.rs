@@ -260,7 +260,8 @@ pub(crate) fn prepare(
         };
         prepare_locked(profile_dir, shared_root, project_dir, &isolated)?
     };
-    if shared.is_some() && options.mcp {
+    // ~/.claude.json lives outside ~/.claude, so look for it even when the shared root is missing.
+    if options.mcp {
         let profile_target = resolve_link(profile_dir).map_err(|error| error.at("profile_dir"))?;
         prepared.mcp_config = user_mcp_config(
             shared_root,
@@ -1809,6 +1810,19 @@ mod tests {
         );
         let result = prepare(&profile, &config_dir, &project, &enabled).unwrap();
         assert_eq!(result.mcp_config, Some(fs::canonicalize(&own).unwrap()));
+
+        // ~/.claude.json is still found when the ~/.claude directory does not exist.
+        let bare_home = tmp.path().join("bare-home");
+        let bare_global = bare_home.join(".claude.json");
+        write_json(
+            &bare_global,
+            serde_json::json!({"mcpServers":{"fixture":{"command":"/usr/bin/true"}}}),
+        );
+        let result = prepare(&profile, &bare_home.join(".claude"), &project, &enabled).unwrap();
+        assert_eq!(
+            result.mcp_config,
+            Some(fs::canonicalize(&bare_global).unwrap())
+        );
 
         fs::set_permissions(&global, fs::Permissions::from_mode(0o666)).unwrap();
         assert!(matches!(
