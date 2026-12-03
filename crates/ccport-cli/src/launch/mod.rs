@@ -311,11 +311,15 @@ fn build_command(
     let mut user_source = false;
     let mut mcp_config = None;
     let (config_dir, base) = if mode == ConfigMode::Isolated {
+        let sharing = settings::ShareOptions {
+            user_config: Some(app.paths.user_config.clone()),
+            ..sharing.clone()
+        };
         let prepared = settings::prepare(
             &profile_dir,
             &app.paths.shared_root,
             &app.paths.cwd,
-            sharing,
+            &sharing,
         )
         .map_err(settings_error)?;
         for warning in &prepared.warnings {

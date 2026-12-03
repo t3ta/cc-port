@@ -75,6 +75,7 @@ impl Sharing {
             memory: self.memory,
             sessions: sessions.unwrap_or(self.sessions),
             mcp: self.mcp,
+            user_config: None,
         }
     }
 }

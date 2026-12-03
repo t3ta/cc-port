@@ -46,6 +46,8 @@ pub(crate) struct ShareOptions {
     pub(crate) memory: bool,
     pub(crate) sessions: bool,
     pub(crate) mcp: bool,
+    /// Where Claude Code keeps the user-scope MCP servers; `<shared_root>/.claude.json` if unset.
+    pub(crate) user_config: Option<PathBuf>,
 }
 
 impl Default for ShareOptions {
@@ -59,6 +61,7 @@ impl Default for ShareOptions {
             memory: false,
             sessions: false,
             mcp: false,
+            user_config: None,
         }
     }
 }
@@ -263,14 +266,19 @@ pub(crate) fn prepare(
             hooks: false,
             sessions: options.sessions,
             mcp: false,
+            user_config: None,
         };
         prepare_locked(profile_dir, shared_root, project_dir, &isolated)?
     };
     // ~/.claude.json lives outside ~/.claude, so look for it even when the shared root is missing.
     if options.mcp {
         let profile_target = resolve_link(profile_dir).map_err(|error| error.at("profile_dir"))?;
+        let user_config = options
+            .user_config
+            .clone()
+            .unwrap_or_else(|| shared_root.join(".claude.json"));
         prepared.mcp_config = user_mcp_config(
-            shared_root,
+            &user_config,
             &profile_target,
             project_dir,
             &mut prepared.warnings,
@@ -434,29 +442,18 @@ fn has_reserved_entries(settings: &Map<String, Value>) -> bool {
     })
 }
 
-/// Locates Claude Code's global config for the shared source: only the sibling `~/.claude.json`
-/// for a root named `.claude` (Claude Code's default, which never reads `~/.claude/.claude.json`),
-/// otherwise `<root>/.claude.json` as Claude Code uses it under `CLAUDE_CONFIG_DIR`.
+/// Verifies Claude Code's global config for the shared source and returns it when it defines
+/// user-scope MCP servers.
 fn user_mcp_config(
-    shared_root: &Path,
+    path: &Path,
     profile_target: &Path,
     project_dir: &Path,
     warnings: &mut Vec<ShareWarning>,
 ) -> Result<Option<PathBuf>, SettingsError> {
-    let path = match shared_root.parent() {
-        Some(parent)
-            if shared_root
-                .file_name()
-                .is_some_and(|name| name == ".claude") =>
-        {
-            parent.join(".claude.json")
-        }
-        _ => shared_root.join(".claude.json"),
-    };
-    if !entry_present(&path)? {
+    if !entry_present(path)? {
         return Ok(None);
     }
-    let canonical = resolve_link(&path)?;
+    let canonical = resolve_link(path)?;
     verify_profile_boundary(&canonical, profile_target)?;
     if !checked_source(&canonical)?.is_file() {
         return Err(SettingsError::UnsafePath);
@@ -1579,6 +1576,7 @@ mod tests {
             memory: false,
             sessions: true,
             mcp: false,
+            user_config: None,
         };
         assert!(matches!(
             prepare(&profile, &shared, &project, &opts)
@@ -1856,6 +1854,7 @@ mod tests {
 
         let enabled = ShareOptions {
             mcp: true,
+            user_config: Some(global.clone()),
             ..ShareOptions::default()
         };
         let result = prepare(&profile, &shared, &project, &enabled).unwrap();
@@ -1884,7 +1883,24 @@ mod tests {
         fs::rename(&moved, &global).unwrap();
         fs::remove_file(&inside).unwrap();
 
-        // A shared root used as CLAUDE_CONFIG_DIR keeps its own .claude.json.
+        // Without an explicit location, a shared root used as CLAUDE_CONFIG_DIR keeps its own
+        // .claude.json, even when that directory is named .claude.
+        let enabled_in_root = ShareOptions {
+            user_config: None,
+            ..enabled.clone()
+        };
+        let custom = tmp.path().join("srv/custom/.claude");
+        fs::create_dir_all(&custom).unwrap();
+        let custom_config = custom.join(".claude.json");
+        write_json(
+            &custom_config,
+            serde_json::json!({"mcpServers":{"own":{"command":"/usr/bin/true"}}}),
+        );
+        let result = prepare(&profile, &custom, &project, &enabled_in_root).unwrap();
+        assert_eq!(
+            result.mcp_config,
+            Some(fs::canonicalize(&custom_config).unwrap())
+        );
         let config_dir = tmp.path().join("claude-config");
         fs::create_dir_all(&config_dir).unwrap();
         let own = config_dir.join(".claude.json");
@@ -1892,7 +1908,7 @@ mod tests {
             &own,
             serde_json::json!({"mcpServers":{"own":{"command":"/usr/bin/true"}}}),
         );
-        let result = prepare(&profile, &config_dir, &project, &enabled).unwrap();
+        let result = prepare(&profile, &config_dir, &project, &enabled_in_root).unwrap();
         assert_eq!(result.mcp_config, Some(fs::canonicalize(&own).unwrap()));
 
         // ~/.claude.json is still found when the ~/.claude directory does not exist.
@@ -1902,7 +1918,11 @@ mod tests {
             &bare_global,
             serde_json::json!({"mcpServers":{"fixture":{"command":"/usr/bin/true"}}}),
         );
-        let result = prepare(&profile, &bare_home.join(".claude"), &project, &enabled).unwrap();
+        let bare = ShareOptions {
+            user_config: Some(bare_global.clone()),
+            ..enabled.clone()
+        };
+        let result = prepare(&profile, &bare_home.join(".claude"), &project, &bare).unwrap();
         assert_eq!(
             result.mcp_config,
             Some(fs::canonicalize(&bare_global).unwrap())
