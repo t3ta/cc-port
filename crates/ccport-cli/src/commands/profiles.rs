@@ -72,7 +72,7 @@ pub(crate) fn run(app: &App<'_>, command: Profiles) -> Result<Response> {
                     .join(", "),
                 profile_dir.display()
             );
-            for (slot, model) in selected.slots().named() {
+            for (slot, model) in selected.slots().configured() {
                 let _ = writeln!(text, "{slot}: {}", model.unwrap_or("unset"));
             }
             Ok(Response::display(

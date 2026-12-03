@@ -312,25 +312,26 @@ pub(crate) mod fixture {
             fail: false,
         };
 
+        let target = super::models::Target {
+            runtime: ready,
+            policy: policy.clone(),
+            slots: loaded.config.get("openai").unwrap().slots().clone(),
+        };
         let doc = check(
-            super::models::run(&ready, &policy, false, true)
-                .await
-                .unwrap(),
+            super::models::run(&target, &[], false, true).await.unwrap(),
             0,
         );
         assert_eq!(doc["refresh_requested"], false);
         assert_eq!(doc["stale"], false);
         let refreshed = check(
-            super::models::run(&ready, &policy, true, true)
-                .await
-                .unwrap(),
+            super::models::run(&target, &[], true, true).await.unwrap(),
             0,
         );
         assert_eq!(refreshed["refresh_requested"], true);
         assert_eq!(refreshed["stale"], true);
         assert!(refreshed["stale_reason"].is_string());
         let live = check(
-            super::doctor::run(&app, &ready, &policy, false, true, true)
+            super::doctor::run(&app, &target.runtime, &policy, false, true, true)
                 .await
                 .unwrap(),
             0,
@@ -345,7 +346,7 @@ pub(crate) mod fixture {
         );
         assert_eq!(doc["models"].as_array().unwrap().len(), 1);
         assert_eq!(doc["models"][0]["id"], "openai:gpt-fixture");
-        for (fake, exit) in [(&ready, 0), (&missing, 2), (&unavailable, 1)] {
+        for (fake, exit) in [(&target.runtime, 0), (&missing, 2), (&unavailable, 1)] {
             check(
                 super::doctor::run(&app, fake, &policy, false, false, true)
                     .await
@@ -359,11 +360,14 @@ pub(crate) mod fixture {
                 exit,
             );
         }
-        let failed = Fake {
-            credential: CredentialState::Unavailable,
-            fail: true,
+        let failed = super::models::Target {
+            runtime: Fake {
+                credential: CredentialState::Unavailable,
+                fail: true,
+            },
+            ..target
         };
-        let error = match super::models::run(&failed, &policy, false, true).await {
+        let error = match super::models::run(&failed, &[], false, true).await {
             Ok(_) => panic!("catalog failure expected"),
             Err(error) => error,
         };

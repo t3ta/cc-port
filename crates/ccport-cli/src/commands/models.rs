@@ -1,28 +1,94 @@
-use std::fmt::Write;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    sync::Arc,
+};
 
 use ccport_proxy::{
-    EffortCapabilities, Freshness, ModelAvailability, ModelSource, ModelVisibility,
-    ProfileRoutingPolicy, ResolveOptions,
+    CatalogSnapshot, EffortCapabilities, Freshness, ModelAvailability, ModelSource,
+    ModelVisibility, ProfileRoutingPolicy, ProviderId, ResolveOptions,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::LocalRuntime;
-use crate::diagnostic::{Response, Result};
+use crate::{
+    diagnostic::{Response, Result},
+    launch::compat::resolve_model,
+    profile::Slots,
+};
+
+pub(crate) struct Target<R> {
+    pub(crate) runtime: R,
+    pub(crate) policy: ProfileRoutingPolicy,
+    pub(crate) slots: Slots,
+}
+
+impl<R: LocalRuntime> Target<R> {
+    async fn catalog(&self, refresh: bool) -> Result<Arc<CatalogSnapshot>> {
+        let options = ResolveOptions {
+            routing: self.policy.clone(),
+        };
+        Ok(if refresh {
+            self.runtime.refresh_catalog(&options).await?
+        } else {
+            self.runtime.catalog(&options).await?
+        })
+    }
+}
 
 pub(crate) async fn run(
-    runtime: &impl LocalRuntime,
-    policy: &ProfileRoutingPolicy,
+    target: &Target<impl LocalRuntime>,
+    additional_profiles: &[&str],
     refresh: bool,
     json_output: bool,
 ) -> Result<Response> {
-    let options = ResolveOptions {
-        routing: policy.clone(),
-    };
-    let snapshot = if refresh {
-        runtime.refresh_catalog(&options).await?
-    } else {
-        runtime.catalog(&options).await?
-    };
+    let snapshot = target.catalog(refresh).await?;
+    let (document, mut text) = render(&snapshot, &target.policy, &target.slots, refresh);
+    if !json_output && !additional_profiles.is_empty() {
+        let _ = writeln!(
+            text,
+            "\nOther profiles with additional providers: {} (use --profile <name> or --all)",
+            additional_profiles.join(", ")
+        );
+    }
+    Ok(Response::display(json_output, document, text, 0))
+}
+
+pub(crate) async fn run_all(
+    targets: &[Target<impl LocalRuntime>],
+    refresh: bool,
+    json_output: bool,
+) -> Result<Response> {
+    let mut refreshed_bindings = BTreeSet::new();
+    let mut profiles = Vec::with_capacity(targets.len());
+    let mut sections = Vec::with_capacity(targets.len());
+    for target in targets {
+        // The updated cache is shared by profiles that use the same OpenAI credential.
+        let refresh_binding = refresh
+            && target
+                .policy
+                .bindings
+                .get(&ProviderId::OpenAi)
+                .is_some_and(|id| refreshed_bindings.insert(id));
+        let snapshot = target.catalog(refresh_binding).await?;
+        let (document, text) = render(&snapshot, &target.policy, &target.slots, refresh);
+        profiles.push(document);
+        sections.push(text);
+    }
+    Ok(Response::display(
+        json_output,
+        json!({ "schema_version": 1, "all": true, "refresh_requested": refresh, "profiles": profiles }),
+        sections.join("\n"),
+        0,
+    ))
+}
+
+fn render(
+    snapshot: &CatalogSnapshot,
+    policy: &ProfileRoutingPolicy,
+    slots: &Slots,
+    refresh: bool,
+) -> (Value, String) {
     let mut text = format!("Profile: {} (local model catalog)\n", policy.name.as_str());
     let models: Vec<_> = snapshot.entries().iter().filter(|entry| entry.visibility == ModelVisibility::Listed).map(|entry| {
         let availability = match entry.availability {
@@ -70,10 +136,127 @@ pub(crate) async fn run(
     if let Some(warning) = warning {
         let _ = writeln!(text, "Warning: {warning}");
     }
-    Ok(Response::display(
-        json_output,
-        json!({ "schema_version": 1, "profile": policy.name.as_str(), "generation": snapshot.generation(), "refresh_requested": refresh, "stale":stale, "stale_reason":warning, "models": models }),
+    let slot_rows = render_slots(&mut text, snapshot, policy, slots);
+    let aliases = render_aliases(&mut text, snapshot, policy);
+    (
+        json!({ "schema_version": 1, "profile": policy.name.as_str(), "generation": snapshot.generation(), "refresh_requested": refresh, "stale":stale, "stale_reason":warning, "models": models, "slots": slot_rows, "aliases": aliases }),
         text,
-        0,
-    ))
+    )
+}
+
+fn render_slots(
+    text: &mut String,
+    snapshot: &CatalogSnapshot,
+    policy: &ProfileRoutingPolicy,
+    slots: &Slots,
+) -> BTreeMap<&'static str, Value> {
+    let _ = writeln!(text, "\nSlots:");
+    slots
+        .assignments()
+        .into_iter()
+        .map(|slot| {
+            let resolved = resolve_model(policy, snapshot, slot.effective)
+                .ok()
+                .map(|entry| entry.public_id.as_str());
+            let _ = write!(text, "  {}\t", slot.name);
+            if let Some(configured) = slot.configured {
+                let _ = write!(text, "{configured}");
+            } else if let Some(source) = slot.inherited_from {
+                let _ = write!(text, "(from {source})");
+            }
+            let _ = writeln!(text, " -> {}", resolved.unwrap_or("(unresolved)"));
+            (
+                slot.name,
+                json!({ "configured": slot.configured, "effective": slot.effective, "resolved": resolved }),
+            )
+        })
+        .collect()
+}
+
+fn render_aliases(
+    text: &mut String,
+    snapshot: &CatalogSnapshot,
+    policy: &ProfileRoutingPolicy,
+) -> Vec<Value> {
+    let mut aliases: BTreeMap<_, _> = snapshot
+        .aliases()
+        .filter(|&(alias, entry)| {
+            entry.provider != ProviderId::Glm
+                || alias != entry.upstream_id
+                || policy.aliases.contains_key(alias)
+        })
+        .map(|(alias, entry)| (alias, Some(entry)))
+        .collect();
+    for alias in policy.aliases.keys() {
+        aliases
+            .entry(alias.as_str())
+            .or_insert_with(|| snapshot.resolve(alias).ok());
+    }
+    if policy.allowed.contains(&ProviderId::OpenAi) {
+        aliases.insert("auto", resolve_model(policy, snapshot, "auto").ok());
+    }
+    if !aliases.is_empty() {
+        let _ = writeln!(text, "\nAliases:");
+    }
+    aliases
+        .into_iter()
+        .map(|(alias, entry)| {
+            let target = entry.map(|entry| entry.public_id.as_str());
+            let provider = entry.map(|entry| entry.provider.as_str());
+            let _ = writeln!(text, "  {alias}\t-> {}", target.unwrap_or("(unresolved)"));
+            json!({ "alias": alias, "target": target, "provider": provider })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use ccport_proxy::{CredentialProfileId, CredentialState};
+
+    use super::*;
+    use crate::{commands::fixture::Fake, config, diagnostic::Output};
+
+    #[tokio::test]
+    async fn refreshes_once_per_openai_binding_without_reusing_profile_views() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = config::load(&temp.path().join("config.toml"))
+            .unwrap()
+            .config;
+        let target = |profile: &str| {
+            let selected = config.get(profile).unwrap();
+            Target {
+                runtime: Fake {
+                    credential: CredentialState::Usable,
+                    fail: false,
+                },
+                policy: selected.policy(profile).unwrap(),
+                slots: selected.slots().clone(),
+            }
+        };
+        let mut targets = [target("mixed"), target("openai"), target("openai")];
+        targets[2].policy.bindings.insert(
+            ProviderId::OpenAi,
+            CredentialProfileId::new("other").unwrap(),
+        );
+
+        for (refresh, generations) in [(false, [11, 11, 11]), (true, [12, 11, 12])] {
+            let response = run_all(&targets, refresh, true).await.unwrap();
+            let Output::Json(document) = response.output else {
+                panic!("expected JSON output");
+            };
+            assert_eq!(document["refresh_requested"], refresh);
+            let profiles = document["profiles"].as_array().unwrap();
+            assert_eq!(profiles.len(), 3);
+            for (profile, generation) in profiles.iter().zip(generations) {
+                assert_eq!(profile["refresh_requested"], refresh);
+                assert_eq!(profile["generation"], generation);
+            }
+            assert_eq!(profiles[0]["slots"]["main"]["effective"], "@glm/main");
+            assert_eq!(profiles[1]["slots"]["main"]["effective"], "auto");
+            assert_eq!(
+                profiles[1]["slots"]["main"]["resolved"],
+                "openai:gpt-fixture"
+            );
+        }
+    }
 }

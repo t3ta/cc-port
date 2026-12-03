@@ -60,10 +60,13 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: Profiles,
     },
-    /// List locally available models
+    /// List local models, slots, and aliases
     Models {
         #[arg(long)]
         profile: Option<String>,
+        /// Show catalogs for all configured profiles
+        #[arg(long, conflicts_with = "profile")]
+        all: bool,
         #[arg(long)]
         refresh: bool,
         #[arg(long)]

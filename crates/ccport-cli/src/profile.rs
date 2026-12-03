@@ -187,8 +187,53 @@ pub(crate) struct Slots {
     pub(crate) haiku: Option<String>,
 }
 
+pub(crate) struct SlotAssignment<'a> {
+    pub(crate) name: &'static str,
+    pub(crate) configured: Option<&'a str>,
+    pub(crate) effective: &'a str,
+    pub(crate) inherited_from: Option<&'static str>,
+}
+
 impl Slots {
-    pub(crate) fn named(&self) -> [(&'static str, Option<&str>); 4] {
+    pub(crate) fn configured(&self) -> [(&'static str, Option<&str>); 7] {
+        let [fable, opus, sonnet, haiku] = self.named();
+        [
+            ("main", Some(&self.main)),
+            ("subagent", Some(&self.subagent)),
+            ("small", Some(&self.small)),
+            fable,
+            opus,
+            sonnet,
+            haiku,
+        ]
+    }
+
+    pub(crate) fn assignments(&self) -> [SlotAssignment<'_>; 7] {
+        self.configured().map(|(name, configured)| {
+            let inherited = match (name, configured) {
+                ("subagent", Some("inherit")) | ("fable" | "opus", None) => {
+                    Some(("main", self.main.as_str()))
+                }
+                ("sonnet", None) if self.subagent == "inherit" => {
+                    Some(("main", self.main.as_str()))
+                }
+                ("sonnet", None) => Some(("subagent", self.subagent.as_str())),
+                ("haiku", None) => Some(("small", self.small.as_str())),
+                _ => None,
+            };
+            SlotAssignment {
+                name,
+                configured,
+                effective: inherited
+                    .map(|(_, model)| model)
+                    .or(configured)
+                    .expect("optional slots have fallbacks"),
+                inherited_from: inherited.map(|(slot, _)| slot),
+            }
+        })
+    }
+
+    fn named(&self) -> [(&'static str, Option<&str>); 4] {
         [
             ("fable", self.fable.as_deref()),
             ("opus", self.opus.as_deref()),
@@ -247,6 +292,36 @@ impl Profile {
 
     pub(crate) fn slots(&self) -> &Slots {
         &self.slots
+    }
+
+    pub(crate) fn has_providers_not_in(&self, other: &Self) -> bool {
+        self.providers
+            .iter()
+            .any(|id| !other.providers.contains(id))
+    }
+
+    pub(crate) fn catalog_slots(&self, env: &Environment) -> Result<Slots> {
+        let slots = self.effective_slots(env, None)?;
+        // An OpenAI override can be inspected as unresolved on a non-OpenAI profile.
+        validate_slots(&slots, true)?;
+        Ok(slots)
+    }
+
+    fn effective_slots(&self, env: &Environment, main_override: Option<&str>) -> Result<Slots> {
+        let mut slots = self.slots.clone();
+        if let Some(value) = main_override {
+            slots.main = value.to_owned();
+        } else if let Some(value) = env.text("CCPORT_MODEL")? {
+            slots.main = value.to_owned();
+        }
+        if let Some(value) = env.text("CCPORT_SMALL_MODEL")? {
+            slots.small = value.to_owned();
+        }
+        if let Some(value) = env.text("CCPORT_SUBAGENT_MODEL")? {
+            slots.subagent = value.to_owned();
+        }
+        slots.apply_named_env(env)?;
+        Ok(slots)
     }
 
     pub(crate) fn validate(&self, credentials: &BTreeMap<String, Credential>) -> Result<()> {
@@ -531,25 +606,7 @@ pub(crate) fn launch_options(
             "Mixed launches require isolated mode",
         ));
     }
-    let mut slots = Slots {
-        main: match &args.model {
-            Some(value) => value.clone(),
-            None => env
-                .text("CCPORT_MODEL")?
-                .map(str::to_owned)
-                .unwrap_or_else(|| profile.slots.main.clone()),
-        },
-        small: env
-            .text("CCPORT_SMALL_MODEL")?
-            .map(str::to_owned)
-            .unwrap_or_else(|| profile.slots.small.clone()),
-        subagent: env
-            .text("CCPORT_SUBAGENT_MODEL")?
-            .map(str::to_owned)
-            .unwrap_or_else(|| profile.slots.subagent.clone()),
-        ..profile.slots.clone()
-    };
-    slots.apply_named_env(env)?;
+    let slots = profile.effective_slots(env, args.model.as_deref())?;
     validate_slots(&slots, profile.providers.iter().any(|id| id == "openai"))?;
     let positive = |name| -> Result<Option<u32>> {
         match env.text(name)? {

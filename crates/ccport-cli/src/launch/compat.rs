@@ -23,69 +23,73 @@ pub(crate) struct ModelPlan {
     pub(crate) compact: Option<u32>,
 }
 
+pub(crate) fn resolve_model<'a>(
+    policy: &ProfileRoutingPolicy,
+    catalog: &'a CatalogSnapshot,
+    id: &str,
+) -> Result<&'a ModelEntry> {
+    let usable = |entry: &ModelEntry| {
+        policy.allowed.contains(&entry.provider)
+            && policy.bindings.get(&entry.provider) == Some(&entry.credential_profile)
+            && entry.availability != ModelAvailability::Unavailable
+    };
+    let first_openai = || {
+        catalog.entries().iter().find(|entry| {
+            entry.provider == ccport_proxy::ProviderId::OpenAi
+                && entry.visibility == ModelVisibility::Listed
+                && usable(entry)
+        })
+    };
+    if id == "auto" {
+        return first_openai().ok_or_else(|| CliError::invalid(
+            "no_openai_models",
+            "No eligible OpenAI model is available. Sign in with ChatGPT and refresh the model list with ccport models --refresh",
+        ));
+    }
+    let entry = catalog.resolve(id).map_err(|_| {
+        if id.starts_with("openai:") && first_openai().is_none() {
+            CliError::invalid(
+                "no_openai_models",
+                "No cached OpenAI models are available. Sign in with ChatGPT or run 'ccport models --refresh'",
+            )
+        } else {
+            CliError::invalid(
+                "unknown_model",
+                "The selected slot’s model is not in the local catalog",
+            )
+        }
+    })?;
+    if !usable(entry) {
+        return Err(CliError::invalid(
+            "model_not_available",
+            "The model is not available on the selected profile’s route",
+        ));
+    }
+    Ok(entry)
+}
+
 pub(crate) fn resolve(
     policy: &ProfileRoutingPolicy,
     catalog: &CatalogSnapshot,
     options: &ResolvedLaunch,
     args: &ClaudeArgs,
 ) -> Result<ModelPlan> {
-    let resolve = |id: &str| -> Result<&ModelEntry> {
-        let usable = |entry: &ModelEntry| {
-            policy.allowed.contains(&entry.provider)
-                && policy.bindings.get(&entry.provider) == Some(&entry.credential_profile)
-                && entry.availability != ModelAvailability::Unavailable
-        };
-        if id == "auto" {
-            return catalog.entries().iter().find(|entry| {
-                entry.provider == ccport_proxy::ProviderId::OpenAi
-                    && entry.visibility == ModelVisibility::Listed
-                    && usable(entry)
-            }).ok_or_else(|| CliError::invalid(
-                "no_openai_models",
-                "No eligible OpenAI model is available. Sign in with ChatGPT and refresh the model list with ccport models --refresh",
-            ));
-        }
-        let entry = catalog.resolve(id).map_err(|_| {
-            let has_openai_models = catalog.entries().iter().any(|entry| {
-                entry.provider == ccport_proxy::ProviderId::OpenAi
-                    && entry.visibility == ModelVisibility::Listed
-                    && usable(entry)
-            });
-            if id.starts_with("openai:") && !has_openai_models {
-                CliError::invalid(
-                    "no_openai_models",
-                    "No cached OpenAI models are available. Sign in with ChatGPT or run 'ccport models --refresh'",
-                )
-            } else {
-                CliError::invalid(
-                    "unknown_model",
-                    "The selected slot’s model is not in the local catalog",
-                )
-            }
-        })?;
-        if !usable(entry) {
-            return Err(CliError::invalid(
-                "model_not_available",
-                "The model is not available on the selected profile’s route",
-            ));
-        }
-        Ok(entry)
-    };
-    let main = resolve(&options.slots.main)?;
-    let small = resolve(&options.slots.small)?;
-    let subagent = (options.slots.subagent != "inherit")
-        .then(|| resolve(&options.slots.subagent))
+    let resolve = |id: &str| resolve_model(policy, catalog, id);
+    let [main, subagent, small, fable, opus, sonnet, haiku] = options.slots.assignments();
+    let main = resolve(main.effective)?;
+    let small = resolve(small.effective)?;
+    let subagent = subagent
+        .inherited_from
+        .is_none()
+        .then(|| resolve(subagent.effective))
         .transpose()?;
-    let [fable, opus, sonnet, haiku] = options.slots.named();
-    let resolve_named = |(name, model): (&'static str, Option<&str>)| {
-        model
-            .map(|id| resolve(id).map_err(|error| error.with_safe_detail(name)))
-            .transpose()
+    let resolve_named = |slot: crate::profile::SlotAssignment<'_>| {
+        resolve(slot.effective).map_err(|error| error.with_safe_detail(slot.name))
     };
-    let fable = resolve_named(fable)?.unwrap_or(main);
-    let opus = resolve_named(opus)?.unwrap_or(main);
-    let sonnet = resolve_named(sonnet)?.unwrap_or(subagent.unwrap_or(main));
-    let haiku = resolve_named(haiku)?.unwrap_or(small);
+    let fable = resolve_named(fable)?;
+    let opus = resolve_named(opus)?;
+    let sonnet = resolve_named(sonnet)?;
+    let haiku = resolve_named(haiku)?;
     let fallback = args.fallback.as_deref().map(resolve).transpose()?;
     if fallback.is_some_and(|entry| {
         entry.provider != main.provider || entry.credential_profile != main.credential_profile

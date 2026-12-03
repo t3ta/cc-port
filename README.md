@@ -71,6 +71,8 @@ ccport doctor --profile openai
 
 Authentication flows vary by provider. Set a GLM API key through a supported secure method such as an interactive prompt; do not put it in command arguments or shell history. By default, `models` and `doctor` inspect local information only. `models --refresh` explicitly fetches remote model information, while `doctor --live` probes the selected provider; both perform network communication beyond the default behavior. `serve` runs a foreground, loopback-only proxy.
 
+`ccport models` shows the selected profile’s model list, resolved slot assignments, and available aliases such as `@glm/main`, `@glm/subagent`, `@glm/small`, and OpenAI’s `auto`. Use `ccport models --all` to inspect every configured profile without changing the default. Add `--json` for structured output or `--refresh` to update the OpenAI cache once per credential binding.
+
 ## OpenAI SIWC privacy and account controls
 
 The v2 `openai` profile uses `source = "siwc"` and a separate `<state_dir>/siwc/` store (directories `0700`, files `0600`). Before first login, ccport presents a privacy and plan-use notice in `/dev/tty` and requires explicit consent before starting OAuth. SIWC access and refresh tokens remain inside ccport and are never passed to child-process environments or files. Managed launch shows `Using ChatGPT plan` and the [Usage page](https://chatgpt.com/settings/usage). This does not promise a fixed weekly reset period. `auth logout` clears the local session and attempts remote revocation; `auth logout --forget-registration` also removes the local registration. Local logout does not disconnect the app registration remotely: use ChatGPT Settings to disconnect it.
