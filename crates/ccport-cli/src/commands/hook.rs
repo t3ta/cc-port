@@ -199,8 +199,10 @@ fn evaluate_user_settings(event: Option<&Value>, guarded: Option<&Path>) -> Resp
     };
     match event.get("source").and_then(Value::as_str) {
         Some("user_settings") => (),
-        Some(_) => return allow(),
-        None => return user_settings_denied(),
+        Some("project_settings" | "local_settings" | "policy_settings" | "skills") => {
+            return allow();
+        }
+        _ => return user_settings_denied(),
     }
     match guarded.filter(|path| path.is_absolute()) {
         Some(path) if crate::launch::settings::user_source_still_safe(path) => allow(),
@@ -410,6 +412,7 @@ mod tests {
             json!({"hook_event_name": CONFIG_CHANGE}),
             json!({"hook_event_name": CONFIG_CHANGE, "source": null}),
             json!({"hook_event_name": CONFIG_CHANGE, "source": 1}),
+            json!({"hook_event_name": CONFIG_CHANGE, "source": "invalid"}),
         ] {
             assert_eq!(
                 decision(Some(&malformed), Some(&settings)).as_deref(),
