@@ -1694,6 +1694,149 @@ fn launch_resolves_models_and_forwards_explicit_claude_options() {
 }
 
 #[test]
+fn launch_loads_profile_assets_and_shares_user_mcp_only_when_enabled() {
+    let fixture = Fixture::new();
+    fixture.init_profiles();
+    let stub = fixture.script("claude", "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+    let shared = fixture.root().join(".claude");
+    fs::create_dir_all(shared.join("commands")).unwrap();
+    fs::write(shared.join("commands/fixture.md"), "fixture").unwrap();
+    let global = fixture.root().join(".claude.json");
+    fs::write(
+        &global,
+        r#"{"mcpServers":{"fixture":{"command":"/usr/bin/true"}}}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&global, fs::Permissions::from_mode(0o600)).unwrap();
+    let profile = fixture
+        .root()
+        .join("xdg-config/cc-port/claude/profiles/glm");
+    let launch = || {
+        let output = fixture
+            .command()
+            .env("CCPORT_PROFILE", "glm")
+            .env("CCPORT_CLAUDE_BIN", &stub)
+            .output()
+            .unwrap();
+        status(&output, 0);
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let has_pair = |output: &str, pair: [&str; 2]| {
+        output
+            .lines()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|window| window == pair)
+    };
+
+    let (argv, _) = launch();
+    assert!(has_pair(&argv, ["--setting-sources", "user"]));
+    assert!(!argv.contains("--mcp-config"));
+    assert!(
+        fs::symlink_metadata(profile.join("commands/fixture.md"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    let config = fs::read_to_string(fixture.config()).unwrap();
+    assert!(config.contains("mcp = false"));
+    fs::write(
+        fixture.config(),
+        config.replace("mcp = false", "mcp = true"),
+    )
+    .unwrap();
+    let (argv, _) = launch();
+    let canonical = fs::canonicalize(&global).unwrap();
+    assert!(has_pair(
+        &argv,
+        ["--mcp-config", canonical.to_str().unwrap()]
+    ));
+
+    let output = fixture
+        .command()
+        .env("CCPORT_PROFILE", "glm")
+        .env("CCPORT_CLAUDE_BIN", &stub)
+        .args(["--settings", r#"{"disableAllHooks":true}"#])
+        .output()
+        .unwrap();
+    status(&output, 0);
+    let argv = String::from_utf8(output.stdout).unwrap();
+    assert!(has_pair(&argv, ["--setting-sources", ""]));
+    let bare = fixture
+        .command()
+        .env("CCPORT_PROFILE", "glm")
+        .env("CCPORT_CLAUDE_BIN", &stub)
+        .arg("--bare")
+        .output()
+        .unwrap();
+    status(&bare, 0);
+    assert!(has_pair(
+        &String::from_utf8(bare.stdout).unwrap(),
+        ["--setting-sources", ""]
+    ));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("disable hooks")
+    );
+
+    // Explicit env must win over the profile's env, which the user source would reapply.
+    fs::write(
+        profile.join("settings.json"),
+        r#"{"env":{"FIXTURE_ENV":"profile"}}"#,
+    )
+    .unwrap();
+    let with_env = |env: &str| {
+        let output = fixture
+            .command()
+            .env("CCPORT_PROFILE", "glm")
+            .env("CCPORT_CLAUDE_BIN", &stub)
+            .args(["--settings", env])
+            .output()
+            .unwrap();
+        status(&output, 0);
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (argv, stderr) = with_env(r#"{"env":{"FIXTURE_ENV":"override"}}"#);
+    assert!(has_pair(&argv, ["--setting-sources", ""]));
+    assert!(stderr.contains("env that the profile also sets"));
+    let (argv, stderr) = with_env(r#"{"env":{"OTHER_ENV":"override"}}"#);
+    assert!(has_pair(&argv, ["--setting-sources", "user"]));
+    assert!(!stderr.contains("env that the profile also sets"));
+
+    // Profile values read through the user source still get the launcher's settings checks.
+    fs::write(
+        profile.join("settings.json"),
+        r#"{"env":{"LD_PRELOAD":"/fixture.so"}}"#,
+    )
+    .unwrap();
+    let rejected = fixture
+        .command()
+        .env("CCPORT_PROFILE", "glm")
+        .env("CCPORT_CLAUDE_BIN", &stub)
+        .output()
+        .unwrap();
+    assert_ne!(rejected.status.code(), Some(0));
+    assert!(String::from_utf8(rejected.stdout).unwrap().is_empty());
+
+    fs::write(
+        profile.join("settings.json"),
+        r#"{"apiKeyHelper":"fixture"}"#,
+    )
+    .unwrap();
+    let (argv, stderr) = launch();
+    assert!(has_pair(&argv, ["--setting-sources", ""]));
+    assert!(stderr.contains("reserved keys"));
+}
+
+#[test]
 fn delegated_mcp_scopes_session_and_does_not_return_ingress_secret() {
     use serde_json::json;
     let f = Fixture::new();
@@ -1702,9 +1845,14 @@ fn delegated_mcp_scopes_session_and_does_not_return_ingress_secret() {
 set -eu
 [ -z "${OPENAI_API_KEY-}${CCPORT_GLM_API_KEY-}${UNRELATED_PRIVATE_KEY-}" ]
 header=${ANTHROPIC_CUSTOM_HEADERS#*: }
+prev=
 for arg in "$@"; do
+    [ "$prev" = --setting-sources ] && [ -n "$arg" ] && exit 43
+    [ "$arg" = --strict-mcp-config ] && strict=1
+    prev=$arg
     case "$arg" in --dangerously-skip-permissions*|--allow-dangerously-skip-permissions*|--permission-mode*|--disable-sandbox*) exit 41 ;; esac
 done
+[ "${strict-}" = 1 ] || exit 44
 case "$ANTHROPIC_BASE_URL" in http://127.0.0.1:*) ;; *) exit 42 ;; esac
 case "$*" in *--resume*) marker=resumed ;; *) marker=first ;; esac
 prompt=$(/bin/cat)
@@ -1714,6 +1862,12 @@ printf '{"type":"result","result":"%s %s","session_id":"11111111-2222-3333-4444-
 printf '%s' "$header" > "$HOME/fixture-only-ingress"
 "#);
     let session = "11111111-2222-3333-4444-555555555555";
+    // A delegation must not remove links that an interactive launch of the profile created.
+    fs::create_dir_all(f.root().join(".claude/commands")).unwrap();
+    fs::write(f.root().join(".claude/commands/fixture.md"), "fixture").unwrap();
+    let shared_link = f
+        .root()
+        .join("xdg-config/cc-port/claude/profiles/glm/commands/fixture.md");
     let call = |id, arguments: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"ccport_delegate","arguments":arguments}});
     let packets = [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
@@ -1790,6 +1944,12 @@ printf '%s' "$header" > "$HOME/fixture-only-ingress"
     assert_eq!(payload(6)["session_id"], session);
     assert_eq!(envelopes[7]["error"]["code"], -32602);
     assert_eq!(payload(8)["error"]["code"], "invalid_claude_arguments");
+    assert!(
+        fs::symlink_metadata(&shared_link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     f.assert_temp_clean();
 }
 

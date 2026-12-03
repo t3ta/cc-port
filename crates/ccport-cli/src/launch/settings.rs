@@ -41,9 +41,13 @@ pub(crate) struct ShareOptions {
     pub(crate) settings: bool,
     pub(crate) skills: bool,
     pub(crate) agents: bool,
+    pub(crate) commands: bool,
     pub(crate) hooks: bool,
     pub(crate) memory: bool,
     pub(crate) sessions: bool,
+    pub(crate) mcp: bool,
+    /// Where Claude Code keeps the user-scope MCP servers; `<shared_root>/.claude.json` if unset.
+    pub(crate) user_config: Option<PathBuf>,
 }
 
 impl Default for ShareOptions {
@@ -52,17 +56,32 @@ impl Default for ShareOptions {
             settings: true,
             skills: true,
             agents: true,
+            commands: true,
             hooks: false,
             memory: false,
             sessions: false,
+            mcp: false,
+            user_config: None,
         }
     }
 }
 
 #[derive(Debug)]
 pub(crate) struct SettingsPreparation {
+    /// Shared settings with the profile's own settings merged over them, for launches that load
+    /// no settings source.
     pub(crate) overlay: Value,
+    /// Shared settings minus every value the profile defines, for launches that read the profile
+    /// as the `user` source: the profile's values then come live from its settings.json, and the
+    /// higher-precedence `--settings` layer cannot pin their launch-time copies.
+    pub(crate) shared_only: Value,
     pub(crate) warnings: Vec<ShareWarning>,
+    /// Whether Claude Code may read the isolated profile as its `user` settings source, which is
+    /// what makes it load the profile's `skills/`, `agents/` and `commands/` directories.
+    pub(crate) user_source: bool,
+    /// The verified Claude Code global config whose user-scope `mcpServers` should be passed with
+    /// `--mcp-config`. The path is passed instead of a copy so credentials never reach temp files.
+    pub(crate) mcp_config: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -235,19 +254,38 @@ pub(crate) fn prepare(
     }
     ensure_profile_dir(profile_dir).map_err(|error| error.at("profile_dir"))?;
     let _lock = lock(profile_dir).map_err(|error| error.at("profile directory lock"))?;
-    if let Some(shared) = shared {
-        prepare_locked(profile_dir, &shared, project_dir, options)
+    let mut prepared = if let Some(shared) = &shared {
+        prepare_locked(profile_dir, shared, project_dir, options)?
     } else {
         let isolated = ShareOptions {
             settings: false,
             skills: false,
             agents: false,
+            commands: false,
             memory: false,
             hooks: false,
             sessions: options.sessions,
+            mcp: false,
+            user_config: None,
         };
-        prepare_locked(profile_dir, shared_root, project_dir, &isolated)
+        prepare_locked(profile_dir, shared_root, project_dir, &isolated)?
+    };
+    // ~/.claude.json lives outside ~/.claude, so look for it even when the shared root is missing.
+    if options.mcp {
+        let profile_target = resolve_link(profile_dir).map_err(|error| error.at("profile_dir"))?;
+        let user_config = options
+            .user_config
+            .clone()
+            .unwrap_or_else(|| shared_root.join(".claude.json"));
+        prepared.mcp_config = user_mcp_config(
+            &user_config,
+            &profile_target,
+            project_dir,
+            &mut prepared.warnings,
+        )
+        .map_err(|error| error.at("user MCP config"))?;
     }
+    Ok(prepared)
 }
 
 fn prepare_locked(
@@ -268,6 +306,20 @@ fn prepare_locked(
     let dedicated_path = profile_dir.join("settings.json");
     let mut dedicated =
         read_settings(&dedicated_path).map_err(|error| error.at("isolated settings.json"))?;
+    // Claude Code reads the profile's settings.json unfiltered when it is a settings source.
+    // `model` is safe because the launcher always passes --model, which takes precedence.
+    let user_source = !blocks_user_source(&dedicated);
+    if !user_source {
+        warn_once(
+            &mut warnings,
+            "isolated settings.json",
+            if has_non_string_env(&dedicated) && !has_reserved_entries(&dedicated) {
+                "has non-string env values, so skills, agents, and commands in the profile are not loaded"
+            } else {
+                "contains reserved keys, so skills, agents, and commands in the profile are not loaded"
+            },
+        );
+    }
     dedicated.retain(|key, _| key == "model" || !is_reserved_setting(key));
     if let Some(env) = dedicated.get_mut("env") {
         *env = Value::Object(
@@ -306,10 +358,16 @@ fn prepare_locked(
     }
     // Keep the isolated settings intact and overlay them on the selected shared settings.
     managed.settings_keys = shared_settings.keys().cloned().collect();
+    let mut shared_only = Value::Object(shared_settings.clone());
+    subtract_values(&mut shared_only, &dedicated);
     let mut overlay = Value::Object(shared_settings);
     merge_values(&mut overlay, Value::Object(dedicated));
 
-    for (name, enabled) in [("skills", options.skills), ("agents", options.agents)] {
+    for (name, enabled) in [
+        ("skills", options.skills),
+        ("agents", options.agents),
+        ("commands", options.commands),
+    ] {
         let result = if enabled {
             link_items(
                 shared,
@@ -341,7 +399,107 @@ fn prepare_locked(
         link_sessions(shared, profile_dir, &mut managed).map_err(|error| error.at("sessions"))?;
     }
     write_manifest(profile_dir, &managed).map_err(|error| error.at("managed links manifest"))?;
-    Ok(SettingsPreparation { overlay, warnings })
+    Ok(SettingsPreparation {
+        overlay,
+        shared_only,
+        warnings,
+        user_source,
+        mcp_config: None,
+    })
+}
+
+/// Whether a settings file must not be read as Claude Code's `user` settings source: it holds
+/// reserved routing or credential entries, enables `bypassPermissions` (which the launcher
+/// rejects), disables the hooks that guard later changes, or has non-string `env` values, which
+/// Claude Code does not accept and the launcher otherwise converts to strings.
+fn blocks_user_source(settings: &Map<String, Value>) -> bool {
+    has_reserved_entries(settings)
+        || has_non_string_env(settings)
+        || settings
+            .get("permissions")
+            .and_then(|permissions| permissions.get("defaultMode"))
+            .and_then(Value::as_str)
+            == Some("bypassPermissions")
+        || ["disableAllHooks", "allowManagedHooksOnly"]
+            .iter()
+            .any(|key| {
+                settings
+                    .get(*key)
+                    .is_some_and(|value| value != &Value::Bool(false))
+            })
+}
+
+/// Re-checks the profile's settings.json when Claude Code reports a change during a session.
+/// Unreadable or malformed files are treated as unsafe so the change is blocked.
+pub(crate) fn user_source_still_safe(path: &Path) -> bool {
+    read_settings(path).is_ok_and(|settings| {
+        !blocks_user_source(&settings)
+            && super::stage::validate(Value::Object(settings), None).is_ok()
+    })
+}
+
+fn has_non_string_env(settings: &Map<String, Value>) -> bool {
+    settings
+        .get("env")
+        .and_then(Value::as_object)
+        .is_some_and(|env| env.values().any(|value| !value.is_string()))
+}
+
+fn has_reserved_entries(settings: &Map<String, Value>) -> bool {
+    settings.iter().any(|(key, value)| {
+        (key != "model" && is_reserved_setting(key))
+            || (key == "env"
+                && value
+                    .as_object()
+                    .is_none_or(|env| env.keys().any(|name| reserved_env(name))))
+    })
+}
+
+/// Verifies Claude Code's global config for the shared source and returns it when it defines
+/// user-scope MCP servers.
+fn user_mcp_config(
+    path: &Path,
+    profile_target: &Path,
+    project_dir: &Path,
+    warnings: &mut Vec<ShareWarning>,
+) -> Result<Option<PathBuf>, SettingsError> {
+    if !entry_present(path)? {
+        return Ok(None);
+    }
+    let canonical = resolve_link(path)?;
+    verify_profile_boundary(&canonical, profile_target)?;
+    if !checked_source(&canonical)?.is_file() {
+        return Err(SettingsError::UnsafePath);
+    }
+    let Some(bytes) = read_regular(&canonical, 64 * 1024 * 1024, 0o022)? else {
+        return Ok(None);
+    };
+    let config: Map<String, Value> =
+        serde_json::from_slice(&bytes).map_err(|_| SettingsError::InvalidSettings)?;
+    let local_scope = [project_dir.to_path_buf()]
+        .into_iter()
+        .chain(fs::canonicalize(project_dir).ok())
+        .filter_map(|dir| dir.to_str().map(str::to_owned))
+        .any(|dir| {
+            config
+                .get("projects")
+                .and_then(|projects| projects.get(&dir))
+                .and_then(|project| project.get("mcpServers"))
+                .and_then(Value::as_object)
+                .is_some_and(|servers| !servers.is_empty())
+        });
+    if local_scope {
+        warn_once(
+            warnings,
+            "mcp",
+            "local-scope MCP servers for this project are not shared; add them with --scope user",
+        );
+    }
+    match config.get("mcpServers") {
+        Some(Value::Object(servers)) if !servers.is_empty() => Ok(Some(canonical)),
+        Some(Value::Object(_)) | None => Ok(None),
+        Some(_) => Err(SettingsError::InvalidSettings),
+    }
 }
 
 fn filtered_env(value: &Value) -> Result<Map<String, Value>, SettingsError> {
@@ -351,6 +509,25 @@ fn filtered_env(value: &Value) -> Result<Map<String, Value>, SettingsError> {
         .filter(|(key, _)| !reserved_env(key))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect())
+}
+
+/// Removes from `target` every value that `defined` sets, keeping the parts of nested objects that
+/// `defined` leaves out, so Claude Code's own source merge yields what `merge_values` would.
+fn subtract_values(target: &mut Value, defined: &Map<String, Value>) {
+    let Value::Object(target) = target else {
+        return;
+    };
+    for (key, value) in defined {
+        match (target.get_mut(key), value) {
+            (Some(existing @ Value::Object(_)), Value::Object(nested)) => {
+                subtract_values(existing, nested);
+            }
+            (Some(_), _) => {
+                target.remove(key);
+            }
+            (None, _) => (),
+        }
+    }
 }
 
 pub(crate) fn merge_values(target: &mut Value, overlay: Value) {
@@ -1003,7 +1180,7 @@ fn read_manifest(profile: &Path) -> Result<Managed, SettingsError> {
         let components: Vec<_> = Path::new(key).components().collect();
         let trusted_shape = match components.as_slice() {
             [Component::Normal(group), Component::Normal(_)] => {
-                *group == "skills" || *group == "agents"
+                *group == "skills" || *group == "agents" || *group == "commands"
             }
             [
                 Component::Normal(group),
@@ -1407,9 +1584,12 @@ mod tests {
             settings: false,
             skills: false,
             agents: false,
+            commands: false,
             hooks: false,
             memory: false,
             sessions: true,
+            mcp: false,
+            user_config: None,
         };
         assert!(matches!(
             prepare(&profile, &shared, &project, &opts)
@@ -1548,6 +1728,241 @@ mod tests {
                 .any(|warning| warning.item == "skills" && warning.reason.contains("unmanaged"))
         );
         assert_eq!(fs::read_link(&item).unwrap(), custom);
+    }
+
+    #[test]
+    fn shared_only_leaves_profile_values_to_the_user_source() {
+        let tmp = tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        let profile = tmp.path().join("profile");
+        let project = tmp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        write_json(
+            &shared.join("settings.json"),
+            serde_json::json!({
+                "language":"en", "outputStyle":"shared",
+                "env":{"SHARED":"1","BOTH":"shared"},
+                "permissions":{"allow":["Read"],"deny":["Bash(rm:*)"]}
+            }),
+        );
+        write_json(
+            &profile.join("settings.json"),
+            serde_json::json!({
+                "outputStyle":"profile", "env":{"BOTH":"profile"},
+                "permissions":{"allow":["Edit"]}
+            }),
+        );
+        let result = prepare(&profile, &shared, &project, &ShareOptions::default()).unwrap();
+        assert!(result.user_source);
+        assert_eq!(
+            result.shared_only,
+            serde_json::json!({
+                "language":"en", "env":{"SHARED":"1"},
+                "permissions":{"deny":["Bash(rm:*)"]}
+            })
+        );
+        // The merged overlay keeps the previous precedence for launches without a source.
+        assert_eq!(result.overlay["outputStyle"], "profile");
+        assert_eq!(result.overlay["env"]["BOTH"], "profile");
+        assert_eq!(result.overlay["env"]["SHARED"], "1");
+        assert_eq!(
+            result.overlay["permissions"]["allow"],
+            serde_json::json!(["Edit"])
+        );
+    }
+
+    #[test]
+    fn links_shared_commands_alongside_skills_and_agents() {
+        let tmp = tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        let profile = tmp.path().join("profile");
+        let project = tmp.path().join("project");
+        fs::create_dir_all(shared.join("commands/nested")).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::write(shared.join("commands/catchup.md"), "trusted").unwrap();
+        fs::write(shared.join("commands/nested/check.md"), "trusted").unwrap();
+        let result = prepare(&profile, &shared, &project, &ShareOptions::default()).unwrap();
+        assert!(result.user_source);
+        for item in ["commands/catchup.md", "commands/nested"] {
+            assert!(
+                fs::symlink_metadata(profile.join(item))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
+        // The manifest accepts commands entries on the next launch, and disabling removes them.
+        let options = ShareOptions {
+            commands: false,
+            ..ShareOptions::default()
+        };
+        prepare(&profile, &shared, &project, &options).unwrap();
+        assert!(!entry_present(&profile.join("commands/catchup.md")).unwrap());
+    }
+
+    #[test]
+    fn user_settings_source_requires_a_profile_without_reserved_entries() {
+        let tmp = tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        let profile = tmp.path().join("profile");
+        let project = tmp.path().join("project");
+        fs::create_dir_all(&shared).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        let settings = profile.join("settings.json");
+        write_json(
+            &settings,
+            serde_json::json!({"model":"opus","theme":"dark"}),
+        );
+        let result = prepare(&profile, &shared, &project, &ShareOptions::default()).unwrap();
+        assert!(result.user_source);
+        assert!(result.warnings.is_empty());
+        for reserved in [
+            serde_json::json!({"apiKeyHelper":"fixture"}),
+            serde_json::json!({"env":{"ANTHROPIC_BASE_URL":"http://fixture"}}),
+            serde_json::json!({"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}),
+            serde_json::json!({"env":"not-an-object"}),
+            serde_json::json!({"permissions":{"defaultMode":"bypassPermissions"}}),
+            serde_json::json!({"disableAllHooks":true}),
+        ] {
+            write_json(&settings, reserved);
+            let result = prepare(&profile, &shared, &project, &ShareOptions::default());
+            let Ok(result) = result else {
+                // A malformed env is rejected before launch, which also keeps the source off.
+                continue;
+            };
+            assert!(!result.user_source);
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.reason.contains("reserved keys"))
+            );
+        }
+        // Claude Code wants string env values; the generated overlay converts the others.
+        write_json(
+            &settings,
+            serde_json::json!({"env":{"FEATURE_ENABLED":true,"RETRIES":3}}),
+        );
+        let result = prepare(&profile, &shared, &project, &ShareOptions::default()).unwrap();
+        assert!(!result.user_source);
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("non-string env"))
+        );
+        assert_eq!(result.overlay["env"]["RETRIES"], 3);
+        assert!(!user_source_still_safe(&settings));
+    }
+
+    #[test]
+    fn shares_the_user_scope_mcp_config_only_when_enabled() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let shared = home.join(".claude");
+        let profile = tmp.path().join("profile");
+        let project = tmp.path().join("project");
+        fs::create_dir_all(&shared).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        let global = home.join(".claude.json");
+        let project_key = project.to_str().unwrap().to_owned();
+        write_json(
+            &global,
+            serde_json::json!({
+                "mcpServers":{"fixture":{"command":"/usr/bin/true"}},
+                "projects":{project_key:{"mcpServers":{"local":{"command":"/usr/bin/true"}}}}
+            }),
+        );
+        fs::set_permissions(&global, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let disabled = prepare(&profile, &shared, &project, &ShareOptions::default()).unwrap();
+        assert!(disabled.mcp_config.is_none());
+
+        let enabled = ShareOptions {
+            mcp: true,
+            user_config: Some(global.clone()),
+            ..ShareOptions::default()
+        };
+        let result = prepare(&profile, &shared, &project, &enabled).unwrap();
+        assert_eq!(result.mcp_config, Some(fs::canonicalize(&global).unwrap()));
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.item == "mcp" && warning.reason.contains("local-scope"))
+        );
+
+        // For the default ~/.claude, a stale ~/.claude/.claude.json does not shadow ~/.claude.json.
+        let inside = shared.join(".claude.json");
+        write_json(&inside, serde_json::json!({"mcpServers":{}}));
+        let result = prepare(&profile, &shared, &project, &enabled).unwrap();
+        assert_eq!(result.mcp_config, Some(fs::canonicalize(&global).unwrap()));
+        // Nor is it used as a fallback when ~/.claude.json is missing.
+        write_json(
+            &inside,
+            serde_json::json!({"mcpServers":{"stale":{"command":"/usr/bin/true"}}}),
+        );
+        let moved = home.join("moved.json");
+        fs::rename(&global, &moved).unwrap();
+        let result = prepare(&profile, &shared, &project, &enabled).unwrap();
+        assert!(result.mcp_config.is_none());
+        fs::rename(&moved, &global).unwrap();
+        fs::remove_file(&inside).unwrap();
+
+        // Without an explicit location, a shared root used as CLAUDE_CONFIG_DIR keeps its own
+        // .claude.json, even when that directory is named .claude.
+        let enabled_in_root = ShareOptions {
+            user_config: None,
+            ..enabled.clone()
+        };
+        let custom = tmp.path().join("srv/custom/.claude");
+        fs::create_dir_all(&custom).unwrap();
+        let custom_config = custom.join(".claude.json");
+        write_json(
+            &custom_config,
+            serde_json::json!({"mcpServers":{"own":{"command":"/usr/bin/true"}}}),
+        );
+        let result = prepare(&profile, &custom, &project, &enabled_in_root).unwrap();
+        assert_eq!(
+            result.mcp_config,
+            Some(fs::canonicalize(&custom_config).unwrap())
+        );
+        let config_dir = tmp.path().join("claude-config");
+        fs::create_dir_all(&config_dir).unwrap();
+        let own = config_dir.join(".claude.json");
+        write_json(
+            &own,
+            serde_json::json!({"mcpServers":{"own":{"command":"/usr/bin/true"}}}),
+        );
+        let result = prepare(&profile, &config_dir, &project, &enabled_in_root).unwrap();
+        assert_eq!(result.mcp_config, Some(fs::canonicalize(&own).unwrap()));
+
+        // ~/.claude.json is still found when the ~/.claude directory does not exist.
+        let bare_home = tmp.path().join("bare-home");
+        let bare_global = bare_home.join(".claude.json");
+        write_json(
+            &bare_global,
+            serde_json::json!({"mcpServers":{"fixture":{"command":"/usr/bin/true"}}}),
+        );
+        let bare = ShareOptions {
+            user_config: Some(bare_global.clone()),
+            ..enabled.clone()
+        };
+        let result = prepare(&profile, &bare_home.join(".claude"), &project, &bare).unwrap();
+        assert_eq!(
+            result.mcp_config,
+            Some(fs::canonicalize(&bare_global).unwrap())
+        );
+
+        fs::set_permissions(&global, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(matches!(
+            prepare(&profile, &shared, &project, &enabled)
+                .unwrap_err()
+                .kind(),
+            SettingsError::UnsafePermissions
+        ));
     }
 
     #[test]

@@ -108,7 +108,12 @@ fn run(command: Command) -> Result<Response> {
     let parent = platform::Environment::capture();
     let cwd = platform::current_dir()?;
     match command {
-        Command::Hook { .. } => return hook::run(io::stdin().lock()),
+        Command::Hook {
+            command: dispatch::Hook::Delegation,
+        } => return hook::run(io::stdin().lock()),
+        Command::Hook {
+            command: dispatch::Hook::UserSettings,
+        } => return Ok(hook::run_user_settings(io::stdin().lock())),
         Command::Serve { bind, .. } => serve::validate_bind(bind)?,
         Command::Statusline => {
             return statusline::run(&parent, &cwd, io::stdin().lock(), io::stdout()).map(no_output);

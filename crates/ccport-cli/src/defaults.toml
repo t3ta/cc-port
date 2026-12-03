@@ -41,7 +41,10 @@ carry_portable_summary = false
 settings = true
 skills = true
 agents = true
+commands = true
 hooks = false
 memory = false
 sessions = false
+# Pass user-scope MCP servers from ~/.claude.json to managed launches (may include credentials).
+mcp = false
 agent_delegation_policy = false

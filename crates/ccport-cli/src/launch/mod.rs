@@ -307,18 +307,84 @@ fn build_command(
         mut denied_tools,
         models,
     } = plan;
+    // Without a settings source Claude Code ignores the profile's skills/, agents/ and commands/.
+    let mut user_source = false;
+    let mut mcp_config = None;
     let (config_dir, base) = if mode == ConfigMode::Isolated {
+        let sharing = settings::ShareOptions {
+            user_config: Some(app.paths.user_config.clone()),
+            ..sharing.clone()
+        };
         let prepared = settings::prepare(
             &profile_dir,
             &app.paths.shared_root,
             &app.paths.cwd,
-            sharing,
+            &sharing,
         )
         .map_err(settings_error)?;
         for warning in &prepared.warnings {
             eprintln!("ccport: warning: {warning}");
         }
-        (profile_dir, prepared.overlay)
+        // Delegated runs keep every settings source off so profile hooks and assets never load.
+        user_source = prepared.user_source && !delegated;
+        // --bare and --safe-mode skip settings hooks, so the change guard below could not run.
+        let skips_hooks = argv
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--bare" || arg == "--safe-mode");
+        if user_source && skips_hooks {
+            eprintln!(
+                "ccport: warning: --bare and --safe-mode skip hooks, so skills, agents, and commands in the profile are not loaded"
+            );
+            user_source = false;
+        }
+        if user_source
+            && [
+                prepared.overlay.as_object(),
+                settings_override.as_ref().and_then(Value::as_object),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|settings| {
+                ["disableAllHooks", "allowManagedHooksOnly"]
+                    .iter()
+                    .any(|key| {
+                        settings
+                            .get(*key)
+                            .is_some_and(|value| value.as_bool() != Some(false))
+                    })
+            })
+        {
+            // The settings change guard could not run, so the profile must not be a live source.
+            eprintln!(
+                "ccport: warning: launch settings disable hooks, so skills, agents, and commands in the profile are not loaded"
+            );
+            user_source = false;
+        }
+        if user_source
+            && overrides_profile_env(
+                &prepared.overlay,
+                &prepared.shared_only,
+                settings_override.as_ref(),
+            )
+        {
+            // Explicit env reaches Claude Code only through the child environment, and the
+            // profile's env in the user source would overwrite it there.
+            eprintln!(
+                "ccport: warning: --settings sets env that the profile also sets, so skills, agents, and commands in the profile are not loaded"
+            );
+            user_source = false;
+        }
+        mcp_config = prepared.mcp_config.filter(|_| !delegated);
+        let base = if user_source {
+            // Claude Code reads the profile's own values directly, so put them through the same
+            // checks the generated settings get (unsafe env, bypassPermissions, credentials).
+            stage::validate(prepared.overlay, settings_override.clone())?;
+            prepared.shared_only
+        } else {
+            prepared.overlay
+        };
+        (profile_dir, base)
     } else {
         let dir = app
             .env
@@ -339,13 +405,23 @@ fn build_command(
     if delegation_policy {
         crate::commands::hook::install(&mut overlay, app.env)?;
     }
+    if user_source {
+        // Claude Code reloads user settings during a session; re-check each change.
+        crate::commands::hook::install_user_settings_guard(
+            &mut overlay,
+            &config_dir.join("settings.json"),
+        )?;
+    }
     let files = stage::SessionFiles::new()?;
     let mut args = vec![
         OsString::from("--setting-sources"),
-        OsString::new(),
+        OsString::from(if user_source { "user" } else { "" }),
         OsString::from("--settings"),
         files.settings(&overlay)?.into_os_string(),
     ];
+    if let Some(path) = mcp_config {
+        args.extend(["--mcp-config".into(), path.into_os_string()]);
+    }
     if delegated {
         args.extend([
             "--strict-mcp-config".into(),
@@ -397,6 +473,24 @@ fn build_command(
         .envs(child_env)
         .current_dir(&app.paths.cwd);
     Ok((command, files))
+}
+
+/// Whether explicit `--settings` env sets a variable that the profile's own settings.json sets.
+/// The profile's keys are those the merged overlay has and the shared-only settings lack.
+fn overrides_profile_env(overlay: &Value, shared_only: &Value, explicit: Option<&Value>) -> bool {
+    let Some(explicit) = explicit
+        .and_then(|value| value.get("env"))
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    let Some(merged) = overlay.get("env").and_then(Value::as_object) else {
+        return false;
+    };
+    let shared = shared_only.get("env").and_then(Value::as_object);
+    explicit.keys().any(|key| {
+        merged.contains_key(key) && !shared.is_some_and(|shared| shared.contains_key(key))
+    })
 }
 
 fn settings_error(error: settings::SettingsError) -> CliError {
@@ -470,6 +564,26 @@ mod tests {
         config,
         platform::{ChildRunner, Environment, Paths, SystemChild},
     };
+
+    #[test]
+    fn explicit_env_conflicts_only_with_keys_the_profile_sets() {
+        use serde_json::json;
+        let overlay = json!({"env":{"PROFILE":"p","SHARED":"s"}});
+        let shared_only = json!({"env":{"SHARED":"s"}});
+        let conflicts =
+            |explicit: Value| overrides_profile_env(&overlay, &shared_only, Some(&explicit));
+        assert!(conflicts(json!({"env":{"PROFILE":"x"}})));
+        // Shared values travel in the generated settings, where explicit env already wins.
+        assert!(!conflicts(json!({"env":{"SHARED":"x"}})));
+        assert!(!conflicts(json!({"env":{"NEW":"x"}})));
+        assert!(!conflicts(json!({"permissions":{}})));
+        assert!(!overrides_profile_env(&overlay, &shared_only, None));
+        assert!(overrides_profile_env(
+            &overlay,
+            &json!({}),
+            Some(&json!({"env":{"SHARED":"x"}}))
+        ));
+    }
 
     #[tokio::test]
     async fn isolated_plan_uses_model_ids_and_can_run_a_hermetic_child() {
