@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use ccport_proxy::{
     CatalogSnapshot, EffortCapabilities, ModelAvailability, ModelEntry, ModelVisibility,
     ProfileRoutingPolicy,
@@ -27,7 +29,7 @@ pub(crate) fn resolve_model<'a>(
     policy: &ProfileRoutingPolicy,
     catalog: &'a CatalogSnapshot,
     id: &str,
-) -> Result<&'a ModelEntry> {
+) -> Result<Cow<'a, ModelEntry>> {
     let usable = |entry: &ModelEntry| {
         policy.allowed.contains(&entry.provider)
             && policy.bindings.get(&entry.provider) == Some(&entry.credential_profile)
@@ -41,12 +43,12 @@ pub(crate) fn resolve_model<'a>(
         })
     };
     if id == "auto" {
-        return first_openai().ok_or_else(|| CliError::invalid(
+        return first_openai().map(Cow::Borrowed).ok_or_else(|| CliError::invalid(
             "no_openai_models",
             "No eligible OpenAI model is available. Sign in with ChatGPT and refresh the model list with ccport models --refresh",
         ));
     }
-    let entry = catalog.resolve(id).map_err(|_| {
+    let entry = catalog.resolve_effective(id).map_err(|_| {
         if id.starts_with("openai:") && first_openai().is_none() {
             CliError::invalid(
                 "no_openai_models",
@@ -59,7 +61,7 @@ pub(crate) fn resolve_model<'a>(
             )
         }
     })?;
-    if !usable(entry) {
+    if !usable(entry.as_ref()) {
         return Err(CliError::invalid(
             "model_not_available",
             "The model is not available on the selected profile’s route",
@@ -91,7 +93,7 @@ pub(crate) fn resolve(
     let sonnet = resolve_named(sonnet)?;
     let haiku = resolve_named(haiku)?;
     let fallback = args.fallback.as_deref().map(resolve).transpose()?;
-    if fallback.is_some_and(|entry| {
+    if fallback.as_deref().is_some_and(|entry| {
         entry.provider != main.provider || entry.credential_profile != main.credential_profile
     }) {
         return Err(CliError::invalid(
@@ -100,14 +102,14 @@ pub(crate) fn resolve(
         ));
     }
     let selected = [
-        Some(main),
-        Some(small),
-        subagent,
-        fallback,
-        Some(fable),
-        Some(opus),
-        Some(sonnet),
-        Some(haiku),
+        Some(main.as_ref()),
+        Some(small.as_ref()),
+        subagent.as_deref(),
+        fallback.as_deref(),
+        Some(fable.as_ref()),
+        Some(opus.as_ref()),
+        Some(sonnet.as_ref()),
+        Some(haiku.as_ref()),
     ];
     let effort = options
         .effort
@@ -188,14 +190,14 @@ pub(crate) fn resolve(
         }
     };
     Ok(ModelPlan {
-        main: id(main),
-        small: id(small),
-        subagent: subagent.map(id),
-        fable: id(fable),
-        opus: id(opus),
-        sonnet: id(sonnet),
-        haiku: id(haiku),
-        fallback: fallback.map(id),
+        main: id(&main),
+        small: id(&small),
+        subagent: subagent.as_deref().map(id),
+        fable: id(&fable),
+        opus: id(&opus),
+        sonnet: id(&sonnet),
+        haiku: id(&haiku),
+        fallback: fallback.as_deref().map(id),
         effort: effort.map(str::to_owned),
         context,
         compact,

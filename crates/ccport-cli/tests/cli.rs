@@ -684,6 +684,13 @@ fn models_show_slot_fallbacks_and_only_relevant_aliases() {
     fs::write(f.config(), config).unwrap();
 
     let mixed = json(&f.exec(&["models", "--profile", "mixed", "--json"]), 0);
+    assert!(
+        mixed["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == "claude-fable-5-2")
+    );
     assert_eq!(
         mixed["slots"],
         value!({
@@ -712,6 +719,7 @@ fn models_show_slot_fallbacks_and_only_relevant_aliases() {
         aliases,
         [
             ("@claude/default", Some("claude-opus-5-5"), Some("claude")),
+            ("@claude/fable", Some("claude-fable-5-2"), Some("claude")),
             ("@claude/main", Some("claude-opus-5-5"), Some("claude")),
             ("@claude/small", Some("claude-haiku-5-5"), Some("claude")),
             (
@@ -724,6 +732,7 @@ fn models_show_slot_fallbacks_and_only_relevant_aliases() {
             ("@glm/subagent", Some("glm:glm-5.3"), Some("glm")),
             ("auto", None, None),
             ("boost", Some("glm:glm-5.2-highspeed"), Some("glm")),
+            ("fable", Some("claude-fable-5-2"), Some("claude")),
             ("glm-5.4", Some("glm:glm-5.4"), Some("glm")),
             ("haiku", Some("claude-haiku-5-5"), Some("claude")),
             ("opus", Some("claude-opus-5-5"), Some("claude")),
@@ -1166,6 +1175,56 @@ printf 'direct fixture\n'
         ]),
         2,
     );
+    f.assert_temp_clean();
+}
+
+#[test]
+fn unlisted_glm_direct_launch_requires_no_effort_and_passes_the_upstream_slug() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let config = fs::read_to_string(f.config()).unwrap().replace(
+        "[credentials.zai-plan]\nprovider = 'glm'\nsource = 'auto'",
+        "[credentials.zai-plan]\nprovider = 'glm'\nsource = 'env'",
+    );
+    fs::write(f.config(), config).unwrap();
+    let stub = f.script(
+        "claude",
+        r#"#!/bin/sh
+set -eu
+[ -z "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}${CLAUDE_CODE_AUTO_COMPACT_WINDOW-}" ]
+[ "$ANTHROPIC_MODEL" = 'glm-9.9' ]
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --model) shift; [ "$1" = 'glm-9.9' ]; seen_model=1 ;;
+        --effort) exit 3 ;;
+    esac
+    shift
+done
+[ "${seen_model-}" = 1 ]
+"#,
+    );
+    let launch = |effort| {
+        f.command()
+            .args([
+                "launch",
+                "--direct",
+                "--profile",
+                "glm",
+                "--",
+                "--model",
+                "glm:glm-9.9",
+                "--effort",
+                effort,
+            ])
+            .env("CCPORT_CLAUDE_BIN", &stub)
+            .env("CCPORT_GLM_API_KEY", "dummy-glm-future-model")
+            .output()
+            .unwrap()
+    };
+    let rejected = launch("high");
+    status(&rejected, 2);
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--effort none"));
+    status(&launch("none"), 0);
     f.assert_temp_clean();
 }
 
@@ -2354,7 +2413,62 @@ fn mixed_saved_default_prompts_before_launch_and_remembers_consent() {
 }
 
 #[test]
-fn mixed_named_slots_reach_the_child_and_allow_only_catalog_models() {
+fn unlisted_native_models_resolve_in_slots_and_reach_the_child() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let original = fs::read_to_string(f.config()).unwrap();
+    let configured = original.replace(
+        "slots = { main = '@glm/main', subagent = 'inherit', small = '@glm/subagent' }",
+        "slots = { main = 'glm:glm-9.9', subagent = 'inherit', small = '@glm/subagent', fable = 'claude-fable-9-9' }",
+    );
+    fs::write(f.config(), &configured).unwrap();
+    let models = || json(&f.exec(&["models", "--profile", "mixed", "--json"]), 0);
+    let doc = models();
+    for (slot, id) in [("main", "glm:glm-9.9"), ("fable", "claude-fable-9-9")] {
+        assert_eq!(doc["slots"][slot]["resolved"], id);
+        assert!(
+            !doc["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == id)
+        );
+    }
+
+    let stub = f.script(
+        "claude",
+        r#"#!/bin/sh
+set -eu
+[ -z "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}${CLAUDE_CODE_AUTO_COMPACT_WINDOW-}" ]
+printf '%s\n' "$ANTHROPIC_MODEL" "$ANTHROPIC_DEFAULT_FABLE_MODEL"
+"#,
+    );
+    let launch = || {
+        f.command()
+            .args(["launch", "--profile", "mixed", "--", "-p", "fixture models"])
+            .env("CCPORT_CLAUDE_BIN", &stub)
+            .output()
+            .unwrap()
+    };
+    let launched = launch();
+    status(&launched, 0);
+    assert_eq!(launched.stdout, b"glm:glm-9.9\nclaude-fable-9-9\n");
+
+    let restricted = configured.replace(
+        "[profiles.mixed]",
+        "[profiles.mixed]\nclaude_models = ['claude-opus-5-5']",
+    );
+    fs::write(f.config(), restricted).unwrap();
+    assert!(models()["slots"]["fable"]["resolved"].is_null());
+    let rejected = launch();
+    status(&rejected, 2);
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("fable"));
+    f.assert_temp_clean();
+}
+
+#[test]
+fn mixed_named_slots_reach_the_child_and_reject_invalid_routes() {
     let f = Fixture::new();
     f.init_profiles();
     let assigned = [

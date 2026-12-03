@@ -638,13 +638,13 @@ impl ProxyRuntime {
         if policy.mode != RoutingMode::Single(ProviderId::Glm) {
             return Err(ProxyError::InvalidConfiguration("direct_requires_glm_only"));
         }
-        let requested = self
+        let catalog = self
             .catalog(&ResolveOptions {
                 routing: policy.clone(),
             })
             .await?;
-        let entry = requested
-            .resolve(model)
+        let entry = catalog
+            .resolve_effective(model)
             .map_err(|_| ProxyError::InvalidConfiguration("unknown_glm_model"))?;
         let binding = self.binding(&entry.credential_profile)?;
         let bearer = self
@@ -655,7 +655,7 @@ impl ProxyRuntime {
         crate::auth::validate_glm_key(&bearer)?;
         Ok(GlmDirectSpec::new(
             GLM_ENDPOINT,
-            entry.clone(),
+            entry.into_owned(),
             glm::TOOL_SEARCH_HINT,
             glm::DISABLED_TOOLS,
             bearer,

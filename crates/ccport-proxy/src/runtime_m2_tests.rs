@@ -150,6 +150,75 @@ async fn claude_relay_can_deliver_first_event_and_never_rewrites_request_bytes()
 }
 
 #[tokio::test]
+async fn claude_gateway_relays_unlisted_ids_only_without_an_explicit_allowlist() {
+    let temp = tempfile::tempdir().unwrap();
+    let (cfg, policy, profile) = fixture(&temp, ProviderId::Claude, CredentialSource::ClaudeClient);
+    let runtime = ProxyRuntime::new(cfg).unwrap();
+    let restricted = runtime
+        .clone()
+        .with_claude_models(["claude-opus-5-5".parse().unwrap()])
+        .unwrap();
+    let app = Router::new().route(
+        "/v1/messages",
+        post(|body: axum::Json<Value>| async move { body }),
+    );
+    let (endpoint, upstream) = run_mock(app, "").await;
+    let client = http();
+    let key = IngressKey::generate().unwrap();
+    let model = "claude-opus-9-9";
+
+    for (runtime, allowed) in [(runtime, true), (restricted, false)] {
+        let mut proxy = runtime
+            .start_with_endpoint(
+                ProxyConfig::new(policy.clone(), key.clone()),
+                Some(endpoint.clone()),
+            )
+            .await
+            .unwrap();
+        let snapshot = proxy.catalog();
+        assert_eq!(
+            snapshot.resolve(model),
+            Err(crate::ResolveError::UnknownModel)
+        );
+        if allowed {
+            let entry = snapshot.resolve_effective(model).unwrap();
+            assert!(matches!(entry, std::borrow::Cow::Owned(_)));
+            assert_eq!(entry.upstream_id, model);
+            assert_eq!(entry.credential_profile, profile);
+            assert_eq!(entry.availability, ModelAvailability::PlanNotVerified);
+            assert_eq!(entry.capabilities, crate::ModelCapabilities::default());
+        } else {
+            assert_eq!(
+                snapshot.resolve_effective(model),
+                Err(crate::ResolveError::UnknownModel)
+            );
+        }
+        for id in ["glm:glm-9.9", "openai:gpt-9.9", "claude-../invalid"] {
+            assert_eq!(
+                snapshot.resolve_effective(id),
+                Err(crate::ResolveError::UnknownModel)
+            );
+        }
+        let send = |id: &str| {
+            request(&client, &proxy, &key, "/v1/messages")
+                .header("authorization", format!("Bearer {DUMMY}"))
+                .json(&json!({"model":id, "messages":[{"role":"user","content":"fixture"}]}))
+                .send()
+        };
+        let result = send(model).await.unwrap();
+        assert_eq!(result.status(), if allowed { 200 } else { 404 });
+        if allowed {
+            assert_eq!(result.json::<Value>().await.unwrap()["model"], model);
+            for alias in ["fable", "@claude/fable"] {
+                assert_eq!(send(alias).await.unwrap().status(), 400);
+            }
+        }
+        proxy.shutdown(Duration::from_secs(1)).await.unwrap();
+    }
+    upstream.abort();
+}
+
+#[tokio::test]
 async fn glm_gateway_keeps_auth_separate_and_normalizes_stream_error() {
     let temp = tempfile::tempdir().unwrap();
     let (cfg, policy, _) = fixture(
@@ -261,6 +330,98 @@ async fn glm_gateway_keeps_auth_separate_and_normalizes_stream_error() {
     upstream.abort();
 }
 
+#[tokio::test]
+async fn unlisted_glm_routes_use_conservative_capabilities() {
+    use crate::{CapabilitySupport, EffortCapabilities, ResolveError};
+
+    let temp = tempfile::tempdir().unwrap();
+    let (cfg, policy, profile) = fixture(
+        &temp,
+        ProviderId::Glm,
+        CredentialSource::EphemeralGlm {
+            key: Some(SecretString::from(DUMMY)),
+        },
+    );
+    let runtime = ProxyRuntime::new(cfg).unwrap();
+    let model = "glm:glm-9.9";
+    let spec = runtime.prepare_glm_direct(&policy, model).await.unwrap();
+    assert_eq!(spec.model.upstream_id, "glm-9.9");
+    assert_eq!(spec.model.credential_profile, profile);
+    let capabilities = &spec.model.capabilities;
+    assert_eq!(capabilities.effort, EffortCapabilities::Unknown);
+    assert_eq!(capabilities.max_context_tokens, None);
+    assert_eq!(capabilities.media.images, CapabilitySupport::Unknown);
+    assert_eq!(capabilities.media.documents, CapabilitySupport::Unsupported);
+    assert_eq!(
+        capabilities.native_count_tokens,
+        CapabilitySupport::Unsupported
+    );
+    assert_eq!(capabilities.artifact_tools, CapabilitySupport::Unsupported);
+
+    let app = Router::new().route(
+        "/api/anthropic/v1/messages",
+        post(|body: axum::Json<Value>| async move { body }),
+    );
+    let (endpoint, upstream) = run_mock(app, "/api/anthropic").await;
+    let key = IngressKey::generate().unwrap();
+    let mut proxy = runtime
+        .start_with_endpoint(ProxyConfig::new(policy, key.clone()), Some(endpoint))
+        .await
+        .unwrap();
+    let snapshot = proxy.catalog();
+    assert_eq!(snapshot.resolve(model), Err(ResolveError::UnknownModel));
+    assert_eq!(*snapshot.resolve_effective(model).unwrap(), spec.model);
+    for id in [
+        "glm:not-glm",
+        "glm:glm-5.2-highspeed",
+        "glm:glm-5.2-HIGHSPEED",
+        "claude-opus-9-9",
+    ] {
+        assert_eq!(
+            snapshot.resolve_effective(id),
+            Err(ResolveError::UnknownModel)
+        );
+    }
+
+    let client = http();
+    let body = json!({"model": model, "messages":[{"role":"user","content":"fixture"}]});
+    let count = request(&client, &proxy, &key, "/v1/messages/count_tokens")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(count.status(), 200);
+    assert_eq!(count.headers()["x-ccport-token-count"], "estimated");
+    assert!(
+        count.json::<Value>().await.unwrap()["input_tokens"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let result = request(&client, &proxy, &key, "/v1/messages")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(result.status(), 200);
+    assert_eq!(result.json::<Value>().await.unwrap()["model"], "glm-9.9");
+    let document = json!({"model": model, "messages":[{"role":"user","content":[
+        {"type":"document", "source":{"type":"text", "media_type":"text/plain", "data":"fixture"}}
+    ]}]});
+    let rejected = request(&client, &proxy, &key, "/v1/messages")
+        .json(&document)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), 400);
+    assert_eq!(
+        rejected.json::<Value>().await.unwrap()["error"]["code"],
+        "unsupported_capability"
+    );
+    proxy.shutdown(Duration::from_secs(1)).await.unwrap();
+    upstream.abort();
+}
+
 struct NoEvents;
 impl AuthObserver for NoEvents {
     fn on_event(&self, _: AuthEvent) {
@@ -362,7 +523,10 @@ async fn owned_glm_auth_round_trips_without_exposing_secrets_and_direct_rejects_
         })
         .await
         .unwrap();
-    assert!(preview.resolve("glm:glm-5.2-highspeed").is_err());
+    assert_eq!(
+        preview.resolve_effective("glm:glm-5.2-highspeed"),
+        Err(crate::ResolveError::UnknownModel)
+    );
     policy.aliases.insert(
         "glm-plan-highspeed".into(),
         PublicModelId::new("glm:glm-5.2-highspeed").unwrap(),
@@ -374,8 +538,8 @@ async fn owned_glm_auth_round_trips_without_exposing_secrets_and_direct_rejects_
             })
             .await
             .unwrap()
-            .resolve("glm:glm-5.2-highspeed")
-            .is_ok()
+            .resolve_effective("glm:glm-5.2-highspeed")
+            .is_ok_and(|entry| matches!(entry, std::borrow::Cow::Borrowed(_)))
     );
     assert!(
         runtime

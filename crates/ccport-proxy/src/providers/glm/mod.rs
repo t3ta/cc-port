@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 mod capabilities;
 
 pub(crate) const GLM_ENDPOINT: &str = "https://api.z.ai/api/anthropic";
+pub(crate) const HIGHSPEED_MODEL: &str = "glm-5.2-highspeed";
 pub(crate) const TOOL_SEARCH_HINT: &str = "Deferred tools are available through ToolSearch. Load a deferred tool only when needed by using its exact select:<ToolName> identifier; this hint does not grant permission or execute tools.";
 pub(crate) const DISABLED_TOOLS: &[&str] = &[
     "Artifact",

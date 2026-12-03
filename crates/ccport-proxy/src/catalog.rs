@@ -3,7 +3,7 @@ pub(crate) mod sources;
 #[path = "catalog/wire.rs"]
 pub(crate) mod wire;
 
-use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
+use std::{borrow::Cow, collections::BTreeMap, num::NonZeroU32, time::Duration};
 
 use thiserror::Error;
 
@@ -130,6 +130,56 @@ pub trait ModelResolver {
     fn resolve(&self, requested: &str) -> Result<&ModelEntry, ResolveError>;
 }
 
+#[derive(Clone, Eq, PartialEq)]
+struct DynamicModelBinding {
+    credential_profile: CredentialProfileId,
+    availability: ModelAvailability,
+}
+
+impl DynamicModelBinding {
+    fn entry(&self, id: PublicModelId) -> Option<ModelEntry> {
+        let provider = id.provider();
+        let (upstream_id, capabilities) = match provider {
+            ProviderId::Claude => (id.as_str(), ModelCapabilities::default()),
+            ProviderId::Glm => {
+                let slug = id.as_str().strip_prefix("glm:")?;
+                // The high-speed model must come from the opt-in capability table.
+                if !slug.starts_with("glm-")
+                    || slug.eq_ignore_ascii_case(crate::providers::glm::HIGHSPEED_MODEL)
+                {
+                    return None;
+                }
+                (
+                    slug,
+                    ModelCapabilities {
+                        media: MediaCapabilities {
+                            documents: CapabilitySupport::Unsupported,
+                            ..MediaCapabilities::default()
+                        },
+                        native_count_tokens: CapabilitySupport::Unsupported,
+                        artifact_tools: CapabilitySupport::Unsupported,
+                        ..ModelCapabilities::default()
+                    },
+                )
+            }
+            ProviderId::OpenAi => return None,
+        };
+        Some(ModelEntry {
+            upstream_id: upstream_id.to_owned(),
+            public_id: id,
+            provider,
+            credential_profile: self.credential_profile.clone(),
+            lane: ModelLane::Native,
+            service_tier: None,
+            capabilities,
+            availability: self.availability,
+            source: ModelSource::Profile,
+            freshness: Freshness::BuiltIn,
+            visibility: ModelVisibility::Listed,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct CatalogSnapshot {
     generation: u64,
@@ -137,6 +187,7 @@ pub struct CatalogSnapshot {
     display_names: BTreeMap<PublicModelId, String>,
     entries: Vec<ModelEntry>,
     routes: BTreeMap<String, usize>,
+    dynamic_models: BTreeMap<ProviderId, DynamicModelBinding>,
 }
 
 impl std::fmt::Debug for CatalogSnapshot {
@@ -149,7 +200,7 @@ impl std::fmt::Debug for CatalogSnapshot {
 }
 
 impl CatalogSnapshot {
-    /// Pure constructor used by both test fixtures and the production catalog.
+    /// Pure constructor with no dynamic model fallback.
     pub fn new(
         generation: u64,
         mut entries: Vec<ModelEntry>,
@@ -213,6 +264,7 @@ impl CatalogSnapshot {
             ("@claude/default", "opus", "opus"),
             ("@claude/subagent", "sonnet", "sonnet"),
             ("@claude/small", "haiku", "haiku"),
+            ("@claude/fable", "fable", "fable"),
         ] {
             let prefix = format!("claude-{family}-");
             let index = entries.iter().rposition(|entry| {
@@ -231,11 +283,13 @@ impl CatalogSnapshot {
             display_names: BTreeMap::new(),
             entries,
             routes,
+            dynamic_models: BTreeMap::new(),
         })
     }
 
     pub(crate) fn same_contents(&self, other: &Self) -> bool {
         self.openai_binding == other.openai_binding
+            && self.dynamic_models == other.dynamic_models
             && self.display_names == other.display_names
             && self.routes == other.routes
             && self.entries.len() == other.entries.len()
@@ -294,6 +348,26 @@ impl CatalogSnapshot {
         self.routes
             .get(requested)
             .map(|&index| &self.entries[index])
+            .ok_or(ResolveError::UnknownModel)
+    }
+
+    /// Resolve a catalog route or pass through a canonical ID allowed by this profile.
+    /// Entries produced on demand do not become part of the catalog.
+    pub fn resolve_effective(&self, requested: &str) -> Result<Cow<'_, ModelEntry>, ResolveError> {
+        if let Ok(entry) = self.resolve(requested) {
+            return Ok(Cow::Borrowed(entry));
+        }
+        let id = PublicModelId::new(requested).map_err(|_| ResolveError::UnknownModel)?;
+        let binding = self
+            .dynamic_models
+            .get(&id.provider())
+            .ok_or(ResolveError::UnknownModel)?;
+        if self.entries.iter().any(|entry| entry.public_id == id) {
+            return Err(ResolveError::UnknownModel);
+        }
+        binding
+            .entry(id)
+            .map(Cow::Owned)
             .ok_or(ResolveError::UnknownModel)
     }
 }
