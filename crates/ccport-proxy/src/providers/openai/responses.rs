@@ -378,7 +378,7 @@ fn build_request(body: &Value, model: &ModelEntry) -> Result<BuiltRequest, Provi
             input,
             instructions: instructions.filter(|s| !s.is_empty()),
             tool_choice,
-            service_tier: wire_service_tier(model.service_tier),
+            service_tier: wire_service_tier(model.service_tier)?,
         },
         want_stream,
     })
@@ -386,11 +386,11 @@ fn build_request(body: &Value, model: &ModelEntry) -> Result<BuiltRequest, Provi
 
 /// The Responses API `service_tier` for a catalog entry. A standard entry omits the
 /// field so the account default applies.
-fn wire_service_tier(tier: Option<ServiceTier>) -> Option<&'static str> {
-    match tier? {
-        ServiceTier::Standard => None,
-        ServiceTier::Priority => Some("priority"),
-        ServiceTier::Ultrafast => Some("ultrafast"),
+fn wire_service_tier(tier: Option<ServiceTier>) -> Result<Option<&'static str>, ProviderFailure> {
+    match tier {
+        None | Some(ServiceTier::Standard) => Ok(None),
+        Some(ServiceTier::Priority) => Ok(Some("priority")),
+        Some(_) => Err(ProviderFailure::UnsupportedCapability),
     }
 }
 
@@ -1008,6 +1008,7 @@ fn safe_http_error(failure: ProviderFailure, body: &[u8]) -> Response {
             "parallel_tool_calls",
             "model",
             "instructions",
+            "service_tier",
         ];
         serde_json::from_slice::<Value>(body)
             .ok()
@@ -1070,6 +1071,39 @@ mod tests {
         entry.service_tier = Some(ServiceTier::Standard);
         let wire = serde_json::to_value(build_request(&body, &entry).unwrap().request).unwrap();
         assert!(wire.get("service_tier").is_none());
+    }
+
+    #[test]
+    fn ultrafast_entry_is_rejected() {
+        let mut entry = test_model();
+        entry.service_tier = Some(ServiceTier::Ultrafast);
+        let body = json!({"messages":[{"role":"user","content":"hello"}]});
+        assert_eq!(
+            build_request(&body, &entry).unwrap_err(),
+            ProviderFailure::UnsupportedCapability
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_capability_preserves_only_allowlisted_error_params() {
+        for (param, expected) in [("service_tier", Some("service_tier")), ("unknown", None)] {
+            let body = serde_json::to_vec(&json!({"error": {
+                "code": "subscription_sharing_unsupported_capability",
+                "param": param,
+            }}))
+            .unwrap();
+            let failure = classify_upstream(StatusCode::BAD_REQUEST, &body);
+            let response = safe_http_error(failure, &body);
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let payload: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                payload.pointer("/error/param").and_then(Value::as_str),
+                expected
+            );
+        }
     }
 
     #[test]

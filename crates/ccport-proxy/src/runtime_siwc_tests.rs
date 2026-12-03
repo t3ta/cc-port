@@ -111,10 +111,12 @@ async fn seed(
                     CachedModel {
                         slug: "gpt-fixture-z".into(),
                         display_name: "Preferred fixture".into(),
+                        supports_priority: None,
                     },
                     CachedModel {
                         slug: "gpt-fixture-a".into(),
                         display_name: "Second fixture".into(),
+                        supports_priority: None,
                     },
                 ],
             }),
@@ -312,7 +314,11 @@ async fn refresh_is_single_flight_across_runtimes_and_logout_invalidates_enrollm
         .route("/v1/models", get(move |headers: HeaderMap| { let model_calls = model_calls.clone(); async move {
             assert_eq!(headers["authorization"], "Bearer fixture-rotated");
             model_calls.fetch_add(1, Ordering::Relaxed);
-            Json(json!({"models":[{"visibility":"list","slug":"gpt-fixture-z","display_name":"Server first"},{"visibility":"hide","slug":"hidden"},{"visibility":"list","slug":"gpt-fixture-a","display_name":"Server second"}]}))
+            Json(json!({"models":[
+                {"visibility":"list","slug":"gpt-fixture-z","display_name":"Server first","service_tiers":[{"id":"priority"}]},
+                {"visibility":"hide","slug":"hidden"},
+                {"visibility":"list","slug":"gpt-fixture-a","display_name":"Server second","service_tiers":[]}
+            ]}))
         }}))).await;
     issuer.set(base.clone()).unwrap();
     let make = || {
@@ -355,7 +361,6 @@ async fn refresh_is_single_flight_across_runtimes_and_logout_invalidates_enrollm
                 "openai:gpt-fixture-z",
                 "openai:gpt-fixture-a",
                 "openai:gpt-fixture-z-fast",
-                "openai:gpt-fixture-a-fast",
             ]
         );
         assert_eq!(

@@ -53,6 +53,8 @@ pub(crate) struct PersistedModels {
 pub(crate) struct CachedModel {
     pub slug: String,
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_priority: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -867,6 +869,14 @@ mod tests {
         );
     }
 
+    #[test]
+    fn old_cached_model_rows_round_trip_without_tier_metadata() {
+        let old = serde_json::json!({"slug": "gpt-test", "display_name": "Test"});
+        let model: CachedModel = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(model.supports_priority, None);
+        assert_eq!(serde_json::to_value(model).unwrap(), old);
+    }
+
     #[tokio::test]
     async fn registration_and_models_are_profile_scoped_and_removable() {
         let dir = TempDir::new();
@@ -890,6 +900,7 @@ mod tests {
             models: vec![CachedModel {
                 slug: "gpt-test".into(),
                 display_name: "Test".into(),
+                supports_priority: Some(false),
             }],
             observed_at: UNIX_EPOCH + Duration::from_secs(123),
         };

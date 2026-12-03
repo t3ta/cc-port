@@ -101,18 +101,22 @@ pub(crate) fn build(
     Ok(snapshot)
 }
 
-/// Cached OpenAI models in server order, followed by a `-fast` variant of each that
-/// requests the `priority` service tier for the same upstream model. Variants come
-/// last so `auto` keeps choosing the server's preferred standard model. A slug the
-/// server lists itself keeps its meaning: no variant shadows it or is derived from it.
+/// Cached OpenAI models in server order, followed by `-fast` variants for models
+/// with confirmed or unknown priority support. Variants come last so `auto` keeps
+/// choosing the server's preferred standard model. A slug the server lists itself
+/// keeps its meaning: no variant shadows it or is derived from it.
 fn openai_rows(cache: &PersistedModels) -> Vec<(String, &CachedModel, Option<ServiceTier>)> {
     let listed: BTreeSet<&str> = cache.models.iter().map(|row| row.slug.as_str()).collect();
     let fast = cache.models.iter().filter_map(|row| {
+        if row.supports_priority == Some(false) || row.slug.ends_with(FAST_SUFFIX) {
+            return None;
+        }
         let slug = format!("{}{FAST_SUFFIX}", row.slug);
-        (!row.slug.ends_with(FAST_SUFFIX)
-            && !listed.contains(slug.as_str())
-            && crate::ids::model_slug(&slug))
-        .then_some((slug, row, Some(ServiceTier::Priority)))
+        (!listed.contains(slug.as_str()) && crate::ids::model_slug(&slug)).then_some((
+            slug,
+            row,
+            Some(ServiceTier::Priority),
+        ))
     });
     cache
         .models
@@ -204,10 +208,32 @@ mod tests {
                 .map(|slug| CachedModel {
                     slug: (*slug).into(),
                     display_name: (*slug).into(),
+                    supports_priority: None,
                 })
                 .collect(),
             observed_at: SystemTime::now(),
         }
+    }
+
+    #[test]
+    fn fast_variants_skip_models_with_explicitly_unsupported_priority() {
+        let mut cache = cache(&["gpt-unknown", "gpt-unsupported", "gpt-supported"]);
+        cache.models[1].supports_priority = Some(false);
+        cache.models[2].supports_priority = Some(true);
+        let rows: Vec<_> = openai_rows(&cache)
+            .into_iter()
+            .map(|(slug, _, _)| slug)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "gpt-unknown",
+                "gpt-unsupported",
+                "gpt-supported",
+                "gpt-unknown-fast",
+                "gpt-supported-fast"
+            ]
+        );
     }
 
     #[test]
