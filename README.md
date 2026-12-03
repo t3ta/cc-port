@@ -152,7 +152,7 @@ Claude Code settings isolation is not an OS sandbox. Hooks, MCP servers, agents,
 
 ### Sharing skills, agents, commands, and MCP servers
 
-Isolated profiles start Claude Code with `--setting-sources user`, so Claude Code reads the profile directory as its user settings: its `settings.json`, `skills/`, `agents/`, and `commands/`. The generated `--settings` file then carries only the shared settings that the profile's `settings.json` does not define, so edits to that file during a session take effect as they do in a vanilla Claude Code session. The `[sharing]` table controls what ccport brings in from `${CCPORT_SHARE_BASE:-$HOME/.claude}`:
+Isolated profiles start Claude Code with `--setting-sources user`, so Claude Code reads the profile directory as its user settings: its `settings.json`, `skills/`, `agents/`, and `commands/`. The generated `--settings` file then carries only the shared settings that the profile's `settings.json` does not define, so changing the value of a key the profile already defines takes effect during a session, as it does in a vanilla Claude Code session. That split is fixed at launch: adding a key that the shared settings also define, or removing one the profile defined, takes effect after you relaunch. The `[sharing]` table controls what ccport brings in from `${CCPORT_SHARE_BASE:-$HOME/.claude}`:
 
 | Key | Default | Effect |
 | --- | --- | --- |

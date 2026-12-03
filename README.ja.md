@@ -150,7 +150,7 @@ Claude Code の設定分離は OS sandbox ではありません。共有元か�
 
 ### skills・agents・commands・MCP サーバーの共有
 
-隔離プロファイルは Claude Code を `--setting-sources user` で起動します。Claude Code はプロファイルのディレクトリをユーザー設定として読み、その `settings.json`、`skills/`、`agents/`、`commands/` を読み込みます。このとき ccport が生成する `--settings` には、共有元の設定のうちプロファイルの `settings.json` が定義していないものだけを入れます。そのため、セッション中にそのファイルを変更すると、通常の Claude Code と同じように反映されます。`${CCPORT_SHARE_BASE:-$HOME/.claude}` から何を取り込むかは `[sharing]` で指定します。
+隔離プロファイルは Claude Code を `--setting-sources user` で起動します。Claude Code はプロファイルのディレクトリをユーザー設定として読み、その `settings.json`、`skills/`、`agents/`、`commands/` を読み込みます。このとき ccport が生成する `--settings` には、共有元の設定のうちプロファイルの `settings.json` が定義していないものだけを入れます。そのため、プロファイルがすでに定義しているキーの値をセッション中に変えると、通常の Claude Code と同じように反映されます。この振り分けは起動時に決まります。共有元の設定にもあるキーを新しく加えたり、プロファイルが定義していたキーを削除したりした場合は、起動し直すと反映されます。`${CCPORT_SHARE_BASE:-$HOME/.claude}` から何を取り込むかは `[sharing]` で指定します。
 
 | キー | 既定値 | 動作 |
 | --- | --- | --- |
