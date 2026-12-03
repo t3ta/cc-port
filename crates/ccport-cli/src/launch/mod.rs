@@ -361,6 +361,20 @@ fn build_command(
             );
             user_source = false;
         }
+        if user_source
+            && overrides_profile_env(
+                &prepared.overlay,
+                &prepared.shared_only,
+                settings_override.as_ref(),
+            )
+        {
+            // Explicit env reaches Claude Code only through the child environment, and the
+            // profile's env in the user source would overwrite it there.
+            eprintln!(
+                "ccport: warning: --settings sets env that the profile also sets, so skills, agents, and commands in the profile are not loaded"
+            );
+            user_source = false;
+        }
         mcp_config = prepared.mcp_config.filter(|_| !delegated);
         let base = if user_source {
             // Claude Code reads the profile's own values directly, so put them through the same
@@ -461,6 +475,24 @@ fn build_command(
     Ok((command, files))
 }
 
+/// Whether explicit `--settings` env sets a variable that the profile's own settings.json sets.
+/// The profile's keys are those the merged overlay has and the shared-only settings lack.
+fn overrides_profile_env(overlay: &Value, shared_only: &Value, explicit: Option<&Value>) -> bool {
+    let Some(explicit) = explicit
+        .and_then(|value| value.get("env"))
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    let Some(merged) = overlay.get("env").and_then(Value::as_object) else {
+        return false;
+    };
+    let shared = shared_only.get("env").and_then(Value::as_object);
+    explicit.keys().any(|key| {
+        merged.contains_key(key) && !shared.is_some_and(|shared| shared.contains_key(key))
+    })
+}
+
 fn settings_error(error: settings::SettingsError) -> CliError {
     let diagnostic = match error.kind() {
         settings::SettingsError::Io(_) => CliError::failure(
@@ -532,6 +564,26 @@ mod tests {
         config,
         platform::{ChildRunner, Environment, Paths, SystemChild},
     };
+
+    #[test]
+    fn explicit_env_conflicts_only_with_keys_the_profile_sets() {
+        use serde_json::json;
+        let overlay = json!({"env":{"PROFILE":"p","SHARED":"s"}});
+        let shared_only = json!({"env":{"SHARED":"s"}});
+        let conflicts =
+            |explicit: Value| overrides_profile_env(&overlay, &shared_only, Some(&explicit));
+        assert!(conflicts(json!({"env":{"PROFILE":"x"}})));
+        // Shared values travel in the generated settings, where explicit env already wins.
+        assert!(!conflicts(json!({"env":{"SHARED":"x"}})));
+        assert!(!conflicts(json!({"env":{"NEW":"x"}})));
+        assert!(!conflicts(json!({"permissions":{}})));
+        assert!(!overrides_profile_env(&overlay, &shared_only, None));
+        assert!(overrides_profile_env(
+            &overlay,
+            &json!({}),
+            Some(&json!({"env":{"SHARED":"x"}}))
+        ));
+    }
 
     #[tokio::test]
     async fn isolated_plan_uses_model_ids_and_can_run_a_hermetic_child() {

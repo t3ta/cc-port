@@ -1784,6 +1784,33 @@ fn launch_loads_profile_assets_and_shares_user_mcp_only_when_enabled() {
             .contains("disable hooks")
     );
 
+    // Explicit env must win over the profile's env, which the user source would reapply.
+    fs::write(
+        profile.join("settings.json"),
+        r#"{"env":{"FIXTURE_ENV":"profile"}}"#,
+    )
+    .unwrap();
+    let with_env = |env: &str| {
+        let output = fixture
+            .command()
+            .env("CCPORT_PROFILE", "glm")
+            .env("CCPORT_CLAUDE_BIN", &stub)
+            .args(["--settings", env])
+            .output()
+            .unwrap();
+        status(&output, 0);
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (argv, stderr) = with_env(r#"{"env":{"FIXTURE_ENV":"override"}}"#);
+    assert!(has_pair(&argv, ["--setting-sources", ""]));
+    assert!(stderr.contains("env that the profile also sets"));
+    let (argv, stderr) = with_env(r#"{"env":{"OTHER_ENV":"override"}}"#);
+    assert!(has_pair(&argv, ["--setting-sources", "user"]));
+    assert!(!stderr.contains("env that the profile also sets"));
+
     // Profile values read through the user source still get the launcher's settings checks.
     fs::write(
         profile.join("settings.json"),
