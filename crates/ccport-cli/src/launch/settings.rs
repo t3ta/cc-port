@@ -431,34 +431,28 @@ fn has_reserved_entries(settings: &Map<String, Value>) -> bool {
     })
 }
 
-/// Locates Claude Code's global config for the shared source: the sibling `~/.claude.json` for a
-/// root named `.claude` (Claude Code's default, which ignores `~/.claude/.claude.json`), otherwise
-/// `<root>/.claude.json` as Claude Code uses it under `CLAUDE_CONFIG_DIR`.
+/// Locates Claude Code's global config for the shared source: only the sibling `~/.claude.json`
+/// for a root named `.claude` (Claude Code's default, which never reads `~/.claude/.claude.json`),
+/// otherwise `<root>/.claude.json` as Claude Code uses it under `CLAUDE_CONFIG_DIR`.
 fn user_mcp_config(
     shared_root: &Path,
     profile_target: &Path,
     project_dir: &Path,
     warnings: &mut Vec<ShareWarning>,
 ) -> Result<Option<PathBuf>, SettingsError> {
-    let inside = shared_root.join(".claude.json");
-    let sibling = shared_root
-        .parent()
-        .filter(|_| {
-            shared_root
+    let path = match shared_root.parent() {
+        Some(parent)
+            if shared_root
                 .file_name()
-                .is_some_and(|name| name == ".claude")
-        })
-        .map(|parent| parent.join(".claude.json"));
-    let mut candidate = None;
-    for path in sibling.into_iter().chain(std::iter::once(inside)) {
-        if entry_present(&path)? {
-            candidate = Some(path);
-            break;
+                .is_some_and(|name| name == ".claude") =>
+        {
+            parent.join(".claude.json")
         }
-    }
-    let Some(path) = candidate else {
-        return Ok(None);
+        _ => shared_root.join(".claude.json"),
     };
+    if !entry_present(&path)? {
+        return Ok(None);
+    }
     let canonical = resolve_link(&path)?;
     verify_profile_boundary(&canonical, profile_target)?;
     if !checked_source(&canonical)?.is_file() {
@@ -1875,6 +1869,16 @@ mod tests {
         write_json(&inside, serde_json::json!({"mcpServers":{}}));
         let result = prepare(&profile, &shared, &project, &enabled).unwrap();
         assert_eq!(result.mcp_config, Some(fs::canonicalize(&global).unwrap()));
+        // Nor is it used as a fallback when ~/.claude.json is missing.
+        write_json(
+            &inside,
+            serde_json::json!({"mcpServers":{"stale":{"command":"/usr/bin/true"}}}),
+        );
+        let moved = home.join("moved.json");
+        fs::rename(&global, &moved).unwrap();
+        let result = prepare(&profile, &shared, &project, &enabled).unwrap();
+        assert!(result.mcp_config.is_none());
+        fs::rename(&moved, &global).unwrap();
         fs::remove_file(&inside).unwrap();
 
         // A shared root used as CLAUDE_CONFIG_DIR keeps its own .claude.json.
