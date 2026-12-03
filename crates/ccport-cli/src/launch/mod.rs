@@ -359,6 +359,9 @@ fn build_command(
         }
         mcp_config = prepared.mcp_config.filter(|_| !delegated);
         let base = if user_source {
+            // Claude Code reads the profile's own values directly, so put them through the same
+            // checks the generated settings get (unsafe env, bypassPermissions, credentials).
+            stage::validate(prepared.overlay, settings_override.clone())?;
             prepared.shared_only
         } else {
             prepared.overlay

@@ -80,6 +80,12 @@ impl Drop for SessionFiles {
     }
 }
 
+/// Runs every check `overlay` applies without keeping its result, for settings that Claude Code
+/// reads directly (the profile as its `user` source) instead of from the generated file.
+pub(crate) fn validate(settings: Value, explicit: Option<Value>) -> Result<()> {
+    overlay(settings, explicit, &mut BTreeMap::new(), false).map(drop)
+}
+
 pub(crate) fn overlay(
     mut base: Value,
     explicit: Option<Value>,

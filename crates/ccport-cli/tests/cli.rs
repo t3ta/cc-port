@@ -1784,6 +1784,21 @@ fn launch_loads_profile_assets_and_shares_user_mcp_only_when_enabled() {
             .contains("disable hooks")
     );
 
+    // Profile values read through the user source still get the launcher's settings checks.
+    fs::write(
+        profile.join("settings.json"),
+        r#"{"env":{"LD_PRELOAD":"/fixture.so"}}"#,
+    )
+    .unwrap();
+    let rejected = fixture
+        .command()
+        .env("CCPORT_PROFILE", "glm")
+        .env("CCPORT_CLAUDE_BIN", &stub)
+        .output()
+        .unwrap();
+    assert_ne!(rejected.status.code(), Some(0));
+    assert!(String::from_utf8(rejected.stdout).unwrap().is_empty());
+
     fs::write(
         profile.join("settings.json"),
         r#"{"apiKeyHelper":"fixture"}"#,

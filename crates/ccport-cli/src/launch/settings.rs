@@ -418,7 +418,10 @@ fn blocks_user_source(settings: &Map<String, Value>) -> bool {
 /// Re-checks the profile's settings.json when Claude Code reports a change during a session.
 /// Unreadable or malformed files are treated as unsafe so the change is blocked.
 pub(crate) fn user_source_still_safe(path: &Path) -> bool {
-    read_settings(path).is_ok_and(|settings| !blocks_user_source(&settings))
+    read_settings(path).is_ok_and(|settings| {
+        !blocks_user_source(&settings)
+            && super::stage::validate(Value::Object(settings), None).is_ok()
+    })
 }
 
 fn has_reserved_entries(settings: &Map<String, Value>) -> bool {
