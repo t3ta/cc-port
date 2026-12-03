@@ -322,6 +322,8 @@ impl Server {
         sharing.memory = false;
         sharing.skills = false;
         sharing.agents = false;
+        sharing.commands = false;
+        sharing.mcp = false;
         // Resolve executables against the MCP server's startup directory, never the request's cwd.
         let bin = launch::require_claude(app)?;
         let child_app = App {

@@ -36,9 +36,11 @@ pub(crate) struct Sharing {
     settings: bool,
     skills: bool,
     agents: bool,
+    commands: bool,
     hooks: bool,
     memory: bool,
     sessions: bool,
+    mcp: bool,
     agent_delegation_policy: bool,
 }
 
@@ -48,9 +50,11 @@ impl Default for Sharing {
             settings: true,
             skills: true,
             agents: true,
+            commands: true,
             hooks: false,
             memory: false,
             sessions: false,
+            mcp: false,
             agent_delegation_policy: false,
         }
     }
@@ -66,9 +70,11 @@ impl Sharing {
             settings: self.settings,
             skills: self.skills,
             agents: self.agents,
+            commands: self.commands,
             hooks: self.hooks,
             memory: self.memory,
             sessions: sessions.unwrap_or(self.sessions),
+            mcp: self.mcp,
         }
     }
 }

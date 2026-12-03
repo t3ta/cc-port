@@ -128,7 +128,7 @@ After installation, invoke `/ccport-agents` in Claude Code. The skill's installa
 
 The skill first checks local state using `ccport profiles show <profile> --json`, `ccport models --profile <profile> --json`, and `ccport doctor --profile <profile> --json`. These are offline checks. For `mixed`, it designs agents around the four `fable` / `opus` / `sonnet` / `haiku` assignments. These are built-in Claude Code model slots, not arbitrary model names.
 
-Standard Claude Code project definitions can be placed in `<project>/.claude/agents/<name>.md`, and user-wide definitions in `~/.claude/agents/<name>.md`. However, ccport managed launches use isolated settings and may disable project settings sources, so project agents are not guaranteed to load. The default reliable location for managed launches is `agents/<name>.md` inside the profile's isolated settings directory, identified with `ccport profiles show`. If you use shared user agents, selectively share only the definitions you need and verify they load. After placing or changing definitions, verify reload in a new Claude Code session or managed launch.
+Standard Claude Code project definitions can be placed in `<project>/.claude/agents/<name>.md`, and user-wide definitions in `~/.claude/agents/<name>.md`. ccport managed launches load only the `user` settings source, which is the profile's isolated settings directory, so project agents do not load. Place definitions in `agents/<name>.md` inside the profile's isolated settings directory (identified with `ccport profiles show`), or in `~/.claude/agents/`, which is shared by default. See [Sharing skills, agents, commands, and MCP servers](#sharing-skills-agents-commands-and-mcp-servers). After placing or changing definitions, verify reload in a new Claude Code session or managed launch.
 
 When using `ccport_delegate` through `ccport mcp` while vanilla Claude remains directly connected, select `glm`, `openai`, or a configured `mixed` profile. SIWC requires explicit profile selection and a prior `ccport models --profile <profile> --refresh` before selecting an OpenAI model; provider approval is not implied. `cwd` must be an absolute path to a real directory under the MCP startup directory. Normal tool permission constraints remain in force, and each MCP connection handles requests serially. `session_id` history can only be resumed within the same MCP process and does not persist across processes. Confirm that prompts and target files may be sent to the selected provider.
 
@@ -149,6 +149,17 @@ ccport starts the official, unmodified Claude Code binary. Claude Code handles i
 When a Claude-bound turn needs no cross-provider history adaptation, ccport forwards its request body byte for byte. When a mixed turn requires adaptation, ccport applies cross-provider restrictions, reserializes the request as JSON, and marks the gateway response with `x-ccport-history-adapted: 1`. This is not unconditional passthrough in mixed mode.
 
 Claude Code settings isolation is not an OS sandbox. Hooks, MCP servers, agents, skills, and other content imported from shared sources may execute arbitrary code or send data externally; use only trusted content.
+
+### Sharing skills, agents, commands, and MCP servers
+
+Isolated profiles start Claude Code with `--setting-sources user`, so Claude Code reads the profile directory as its user settings: its `settings.json`, `skills/`, `agents/`, and `commands/`. The `[sharing]` table controls what ccport brings in from `${CCPORT_SHARE_BASE:-$HOME/.claude}`:
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `skills`, `agents`, `commands` | `true` | Link each entry of the shared `skills/`, `agents/`, and `commands/` directories into the profile. |
+| `mcp` | `false` | Pass the user-scope `mcpServers` of Claude Code's global config with `--mcp-config`: `<share base>/.claude.json`, or `~/.claude.json` for the default `~/.claude`. ccport passes the file path and never copies it, because server definitions may contain tokens. Local-scope servers (`claude mcp add` without `--scope user`) are not shared; ccport prints a warning when the current project has any. Servers that use OAuth need to be authenticated again inside the profile. |
+
+If the profile's own `settings.json` contains reserved keys (for example `apiKeyHelper` or `ANTHROPIC_*` variables in `env`), Claude Code would read them unfiltered, so ccport keeps every settings source off, prints a warning, and the profile's skills, agents, and commands do not load. Project settings, project skills, and `.mcp.json` are not loaded. `ccport mcp` delegations always run with no settings source and no MCP servers. Built-in features that depend on a first-party Anthropic login, and claude.ai connectors, may still differ from a vanilla Claude Code session.
 
 ### Assigning model slots individually
 

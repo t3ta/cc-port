@@ -307,6 +307,9 @@ fn build_command(
         mut denied_tools,
         models,
     } = plan;
+    // Without a settings source Claude Code ignores the profile's skills/, agents/ and commands/.
+    let mut user_source = false;
+    let mut mcp_config = None;
     let (config_dir, base) = if mode == ConfigMode::Isolated {
         let prepared = settings::prepare(
             &profile_dir,
@@ -318,6 +321,9 @@ fn build_command(
         for warning in &prepared.warnings {
             eprintln!("ccport: warning: {warning}");
         }
+        // Delegated runs keep every settings source off so profile hooks and assets never load.
+        user_source = prepared.user_source && !delegated;
+        mcp_config = prepared.mcp_config.filter(|_| !delegated);
         (profile_dir, prepared.overlay)
     } else {
         let dir = app
@@ -342,10 +348,13 @@ fn build_command(
     let files = stage::SessionFiles::new()?;
     let mut args = vec![
         OsString::from("--setting-sources"),
-        OsString::new(),
+        OsString::from(if user_source { "user" } else { "" }),
         OsString::from("--settings"),
         files.settings(&overlay)?.into_os_string(),
     ];
+    if let Some(path) = mcp_config {
+        args.extend(["--mcp-config".into(), path.into_os_string()]);
+    }
     if delegated {
         args.extend([
             "--strict-mcp-config".into(),

@@ -126,7 +126,7 @@ ccport skills install ccport-agents --scope project --force
 
 スキルはまず `ccport profiles show <profile> --json`、`ccport models --profile <profile> --json`、`ccport doctor --profile <profile> --json` でローカル状態を確認します。これらはオフライン確認です。`mixed` では `fable` / `opus` / `sonnet` / `haiku` の4スロット割り当てをもとにエージェントを設計します。各スロットは任意のモデル名ではなく、Claude Code の組み込みモデルスロットです。
 
-通常の Claude Code のプロジェクト定義は `<project>/.claude/agents/<name>.md`、ユーザー共通定義は `~/.claude/agents/<name>.md` に置けます。一方、ccport の managed launch は隔離設定を使い、project settings sources を無効にする場合があるため、プロジェクト agents が読み込まれるとは限りません。管理起動で確実に読み込ませる既定ルートは `ccport profiles show` で確認したプロファイル隔離設定ディレクトリ内の `agents/<name>.md` です。共有元の user agents を使う場合は、必要な定義だけを選択共有し、読み込みを確認してください。定義の配置・変更後は新しい Claude Code セッションまたは managed launch で再読込を確認します。
+通常の Claude Code のプロジェクト定義は `<project>/.claude/agents/<name>.md`、ユーザー共通定義は `~/.claude/agents/<name>.md` に置けます。ccport の managed launch は設定の読み込み元として `user`（プロファイルの隔離設定ディレクトリ）だけを使うため、プロジェクトの agents は読み込まれません。定義は `ccport profiles show` で確認したプロファイル隔離設定ディレクトリ内の `agents/<name>.md`、または既定で共有される `~/.claude/agents/` に置いてください。詳しくは [skills・agents・commands・MCP サーバーの共有](#skillsagentscommandsmcp-サーバーの共有)を参照してください。定義の配置・変更後は新しい Claude Code セッションまたは managed launch で再読込を確認します。
 
 バニラ Claude を直接接続したまま `ccport mcp` の `ccport_delegate` を使う場合、`glm`、`openai`、または設定済み `mixed` profile を選択できます。SIWC では profile を明示選択し、OpenAI model を選ぶ前に `ccport models --profile <profile> --refresh` を実行してください。これは提供者の承認を意味しません。`cwd` は MCP 起動ディレクトリ配下の絶対パスの実ディレクトリに限られます。通常のツール権限制約を維持し、MCP 接続は1接続につき直列です。`session_id` の履歴再開は同じ MCP プロセス内に限られ、プロセスを越えて引き継がれません。プロンプトや対象ファイルが選択先 provider に送信されることを確認してください。
 
@@ -147,6 +147,17 @@ ccport は公式配布の未改変 Claude Code を起動します。ログイン
 異種履歴の適合化が不要な Claude 宛てのターンは、リクエスト本文を生バイトのまま転送します。混在ターンで適合化が必要な場合は、越境制限を適用してから本文を JSON に再シリアライズし、ゲートウェイの応答に `x-ccport-history-adapted: 1` を付けます。混在モードでは常に本文が透過されるわけではありません。
 
 Claude Code の設定分離は OS sandbox ではありません。共有元から取り込んだ hooks、MCP、agents、skills 等は任意コード実行や外部送信を行う可能性があるため、信頼できるものだけを利用してください。
+
+### skills・agents・commands・MCP サーバーの共有
+
+隔離プロファイルは Claude Code を `--setting-sources user` で起動します。Claude Code はプロファイルのディレクトリをユーザー設定として読み、その `settings.json`、`skills/`、`agents/`、`commands/` を読み込みます。`${CCPORT_SHARE_BASE:-$HOME/.claude}` から何を取り込むかは `[sharing]` で指定します。
+
+| キー | 既定値 | 動作 |
+| --- | --- | --- |
+| `skills`・`agents`・`commands` | `true` | 共有元の `skills/`・`agents/`・`commands/` の各項目をプロファイルにリンクします。 |
+| `mcp` | `false` | Claude Code のグローバル設定にあるユーザースコープの `mcpServers` を `--mcp-config` で渡します。対象は `<共有元>/.claude.json`、既定の `~/.claude` なら `~/.claude.json` です。サーバー定義にトークンが含まれることがあるため、ファイルはコピーせずパスを渡します。ローカルスコープ（`--scope user` を付けずに `claude mcp add` したもの）は共有しません。現在のプロジェクトにローカルスコープのサーバーがあれば警告を表示します。OAuth を使うサーバーはプロファイル内で認証し直す必要があります。 |
+
+プロファイル自身の `settings.json` に予約キー（`apiKeyHelper` や `env` 内の `ANTHROPIC_*` など）がある場合、Claude Code がそれをそのまま読むことになるため、ccport は設定の読み込み元をすべて無効にして警告を表示します。このときプロファイルの skills・agents・commands は読み込まれません。プロジェクトの設定・skills・`.mcp.json` は読み込みません。`ccport mcp` による委譲は、常に設定の読み込み元と MCP サーバーなしで実行します。Anthropic アカウントでのログインに依存する組み込み機能や claude.ai のコネクタは、通常の Claude Code と異なる場合があります。
 
 ### モデルスロットの個別割り当て
 
