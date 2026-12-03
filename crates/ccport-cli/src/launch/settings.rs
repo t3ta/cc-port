@@ -415,8 +415,9 @@ fn has_reserved_entries(settings: &Map<String, Value>) -> bool {
     })
 }
 
-/// Locates Claude Code's global config for the shared source: `<root>/.claude.json` when the
-/// shared root is a `CLAUDE_CONFIG_DIR`, or the sibling `~/.claude.json` for the default `~/.claude`.
+/// Locates Claude Code's global config for the shared source: the sibling `~/.claude.json` for a
+/// root named `.claude` (Claude Code's default, which ignores `~/.claude/.claude.json`), otherwise
+/// `<root>/.claude.json` as Claude Code uses it under `CLAUDE_CONFIG_DIR`.
 fn user_mcp_config(
     shared_root: &Path,
     profile_target: &Path,
@@ -433,7 +434,7 @@ fn user_mcp_config(
         })
         .map(|parent| parent.join(".claude.json"));
     let mut candidate = None;
-    for path in std::iter::once(inside).chain(sibling) {
+    for path in sibling.into_iter().chain(std::iter::once(inside)) {
         if entry_present(&path)? {
             candidate = Some(path);
             break;
@@ -1791,12 +1792,23 @@ mod tests {
                 .any(|warning| warning.item == "mcp" && warning.reason.contains("local-scope"))
         );
 
-        // A config dir passed as the shared root keeps its own .claude.json.
+        // For the default ~/.claude, a stale ~/.claude/.claude.json does not shadow ~/.claude.json.
         let inside = shared.join(".claude.json");
         write_json(&inside, serde_json::json!({"mcpServers":{}}));
         let result = prepare(&profile, &shared, &project, &enabled).unwrap();
-        assert!(result.mcp_config.is_none());
+        assert_eq!(result.mcp_config, Some(fs::canonicalize(&global).unwrap()));
         fs::remove_file(&inside).unwrap();
+
+        // A shared root used as CLAUDE_CONFIG_DIR keeps its own .claude.json.
+        let config_dir = tmp.path().join("claude-config");
+        fs::create_dir_all(&config_dir).unwrap();
+        let own = config_dir.join(".claude.json");
+        write_json(
+            &own,
+            serde_json::json!({"mcpServers":{"own":{"command":"/usr/bin/true"}}}),
+        );
+        let result = prepare(&profile, &config_dir, &project, &enabled).unwrap();
+        assert_eq!(result.mcp_config, Some(fs::canonicalize(&own).unwrap()));
 
         fs::set_permissions(&global, fs::Permissions::from_mode(0o666)).unwrap();
         assert!(matches!(
