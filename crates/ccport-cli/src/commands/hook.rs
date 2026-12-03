@@ -392,6 +392,7 @@ mod tests {
             &br#"{"apiKeyHelper":"fixture"}"#[..],
             br#"{"env":{"ANTHROPIC_BASE_URL":"http://fixture.invalid"}}"#,
             br#"{"disableAllHooks":true}"#,
+            br#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
             br#"{not json"#,
         ] {
             std::fs::write(&settings, unsafe_settings).unwrap();

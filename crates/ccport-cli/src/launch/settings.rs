@@ -397,9 +397,15 @@ fn prepare_locked(
 }
 
 /// Whether a settings file must not be read as Claude Code's `user` settings source: it holds
-/// reserved routing or credential entries, or it disables the hooks that guard later changes.
+/// reserved routing or credential entries, enables `bypassPermissions` (which the launcher
+/// rejects), or disables the hooks that guard later changes.
 fn blocks_user_source(settings: &Map<String, Value>) -> bool {
     has_reserved_entries(settings)
+        || settings
+            .get("permissions")
+            .and_then(|permissions| permissions.get("defaultMode"))
+            .and_then(Value::as_str)
+            == Some("bypassPermissions")
         || ["disableAllHooks", "allowManagedHooksOnly"]
             .iter()
             .any(|key| {
@@ -1807,6 +1813,8 @@ mod tests {
             serde_json::json!({"env":{"ANTHROPIC_BASE_URL":"http://fixture"}}),
             serde_json::json!({"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}),
             serde_json::json!({"env":"not-an-object"}),
+            serde_json::json!({"permissions":{"defaultMode":"bypassPermissions"}}),
+            serde_json::json!({"disableAllHooks":true}),
         ] {
             write_json(&settings, reserved);
             let result = prepare(&profile, &shared, &project, &ShareOptions::default());

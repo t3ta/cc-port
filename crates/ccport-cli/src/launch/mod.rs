@@ -323,6 +323,17 @@ fn build_command(
         }
         // Delegated runs keep every settings source off so profile hooks and assets never load.
         user_source = prepared.user_source && !delegated;
+        // --bare and --safe-mode skip settings hooks, so the change guard below could not run.
+        let skips_hooks = argv
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--bare" || arg == "--safe-mode");
+        if user_source && skips_hooks {
+            eprintln!(
+                "ccport: warning: --bare and --safe-mode skip hooks, so skills, agents, and commands in the profile are not loaded"
+            );
+            user_source = false;
+        }
         if user_source
             && [
                 prepared.overlay.as_object(),

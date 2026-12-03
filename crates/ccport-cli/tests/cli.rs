@@ -1766,6 +1766,18 @@ fn launch_loads_profile_assets_and_shares_user_mcp_only_when_enabled() {
     status(&output, 0);
     let argv = String::from_utf8(output.stdout).unwrap();
     assert!(has_pair(&argv, ["--setting-sources", ""]));
+    let bare = fixture
+        .command()
+        .env("CCPORT_PROFILE", "glm")
+        .env("CCPORT_CLAUDE_BIN", &stub)
+        .arg("--bare")
+        .output()
+        .unwrap();
+    status(&bare, 0);
+    assert!(has_pair(
+        &String::from_utf8(bare.stdout).unwrap(),
+        ["--setting-sources", ""]
+    ));
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
