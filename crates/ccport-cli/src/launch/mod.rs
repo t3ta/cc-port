@@ -323,8 +323,36 @@ fn build_command(
         }
         // Delegated runs keep every settings source off so profile hooks and assets never load.
         user_source = prepared.user_source && !delegated;
+        if user_source
+            && [
+                prepared.overlay.as_object(),
+                settings_override.as_ref().and_then(Value::as_object),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|settings| {
+                ["disableAllHooks", "allowManagedHooksOnly"]
+                    .iter()
+                    .any(|key| {
+                        settings
+                            .get(*key)
+                            .is_some_and(|value| value.as_bool() != Some(false))
+                    })
+            })
+        {
+            // The settings change guard could not run, so the profile must not be a live source.
+            eprintln!(
+                "ccport: warning: launch settings disable hooks, so skills, agents, and commands in the profile are not loaded"
+            );
+            user_source = false;
+        }
         mcp_config = prepared.mcp_config.filter(|_| !delegated);
-        (profile_dir, prepared.overlay)
+        let base = if user_source {
+            prepared.shared_only
+        } else {
+            prepared.overlay
+        };
+        (profile_dir, base)
     } else {
         let dir = app
             .env
@@ -344,20 +372,6 @@ fn build_command(
     }
     if delegation_policy {
         crate::commands::hook::install(&mut overlay, app.env)?;
-    }
-    let hooks_disabled = ["disableAllHooks", "allowManagedHooksOnly"]
-        .iter()
-        .any(|key| {
-            overlay
-                .get(*key)
-                .is_some_and(|value| value.as_bool() != Some(false))
-        });
-    if user_source && hooks_disabled {
-        // The guard below could not run, so keep the profile from being a live settings source.
-        eprintln!(
-            "ccport: warning: launch settings disable hooks, so skills, agents, and commands in the profile are not loaded"
-        );
-        user_source = false;
     }
     if user_source {
         // Claude Code reloads user settings during a session; re-check each change.

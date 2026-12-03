@@ -65,7 +65,13 @@ impl Default for ShareOptions {
 
 #[derive(Debug)]
 pub(crate) struct SettingsPreparation {
+    /// Shared settings with the profile's own settings merged over them, for launches that load
+    /// no settings source.
     pub(crate) overlay: Value,
+    /// Shared settings minus every value the profile defines, for launches that read the profile
+    /// as the `user` source: the profile's values then come live from its settings.json, and the
+    /// higher-precedence `--settings` layer cannot pin their launch-time copies.
+    pub(crate) shared_only: Value,
     pub(crate) warnings: Vec<ShareWarning>,
     /// Whether Claude Code may read the isolated profile as its `user` settings source, which is
     /// what makes it load the profile's `skills/`, `agents/` and `commands/` directories.
@@ -340,6 +346,8 @@ fn prepare_locked(
     }
     // Keep the isolated settings intact and overlay them on the selected shared settings.
     managed.settings_keys = shared_settings.keys().cloned().collect();
+    let mut shared_only = Value::Object(shared_settings.clone());
+    subtract_values(&mut shared_only, &dedicated);
     let mut overlay = Value::Object(shared_settings);
     merge_values(&mut overlay, Value::Object(dedicated));
 
@@ -381,6 +389,7 @@ fn prepare_locked(
     write_manifest(profile_dir, &managed).map_err(|error| error.at("managed links manifest"))?;
     Ok(SettingsPreparation {
         overlay,
+        shared_only,
         warnings,
         user_source,
         mcp_config: None,
@@ -487,6 +496,25 @@ fn filtered_env(value: &Value) -> Result<Map<String, Value>, SettingsError> {
         .filter(|(key, _)| !reserved_env(key))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect())
+}
+
+/// Removes from `target` every value that `defined` sets, keeping the parts of nested objects that
+/// `defined` leaves out, so Claude Code's own source merge yields what `merge_values` would.
+fn subtract_values(target: &mut Value, defined: &Map<String, Value>) {
+    let Value::Object(target) = target else {
+        return;
+    };
+    for (key, value) in defined {
+        match (target.get_mut(key), value) {
+            (Some(existing @ Value::Object(_)), Value::Object(nested)) => {
+                subtract_values(existing, nested);
+            }
+            (Some(_), _) => {
+                target.remove(key);
+            }
+            (None, _) => (),
+        }
+    }
 }
 
 pub(crate) fn merge_values(target: &mut Value, overlay: Value) {
@@ -1686,6 +1714,47 @@ mod tests {
                 .any(|warning| warning.item == "skills" && warning.reason.contains("unmanaged"))
         );
         assert_eq!(fs::read_link(&item).unwrap(), custom);
+    }
+
+    #[test]
+    fn shared_only_leaves_profile_values_to_the_user_source() {
+        let tmp = tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        let profile = tmp.path().join("profile");
+        let project = tmp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        write_json(
+            &shared.join("settings.json"),
+            serde_json::json!({
+                "language":"en", "outputStyle":"shared",
+                "env":{"SHARED":"1","BOTH":"shared"},
+                "permissions":{"allow":["Read"],"deny":["Bash(rm:*)"]}
+            }),
+        );
+        write_json(
+            &profile.join("settings.json"),
+            serde_json::json!({
+                "outputStyle":"profile", "env":{"BOTH":"profile"},
+                "permissions":{"allow":["Edit"]}
+            }),
+        );
+        let result = prepare(&profile, &shared, &project, &ShareOptions::default()).unwrap();
+        assert!(result.user_source);
+        assert_eq!(
+            result.shared_only,
+            serde_json::json!({
+                "language":"en", "env":{"SHARED":"1"},
+                "permissions":{"deny":["Bash(rm:*)"]}
+            })
+        );
+        // The merged overlay keeps the previous precedence for launches without a source.
+        assert_eq!(result.overlay["outputStyle"], "profile");
+        assert_eq!(result.overlay["env"]["BOTH"], "profile");
+        assert_eq!(result.overlay["env"]["SHARED"], "1");
+        assert_eq!(
+            result.overlay["permissions"]["allow"],
+            serde_json::json!(["Edit"])
+        );
     }
 
     #[test]
