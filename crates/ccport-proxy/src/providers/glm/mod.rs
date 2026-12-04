@@ -548,7 +548,7 @@ fn sanitize_history(request: &mut serde_json::Map<String, Value>) -> Result<(), 
     for message in messages {
         let assistant = match message.get("role").and_then(Value::as_str) {
             Some("assistant") => true,
-            Some("user") => false,
+            Some("user" | "system") => false,
             _ => return Err("invalid_message_role"),
         };
         let content = message
@@ -829,5 +829,51 @@ mod tests {
     fn unsupported_effort_is_not_advertised_for_unverified_rows() {
         let row = model("glm-4.7");
         assert_eq!(row.capabilities.effort, EffortCapabilities::Unsupported);
+    }
+
+    #[test]
+    fn system_role_messages_are_allowed_and_sanitized() {
+        let mut request = json!({
+            "messages": [
+                {"role": "user", "content": "hello"},
+                {
+                    "role": "system",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "# Environment",
+                            "cache_control": {"type": "ephemeral"}
+                        }
+                    ]
+                }
+            ]
+        });
+        prepare_message(&mut request, &model("glm-5.4")).unwrap();
+        assert_eq!(request["messages"][1]["role"], "system");
+        assert_eq!(
+            request["messages"][1]["content"][0]["text"],
+            "# Environment"
+        );
+
+        let mut foreign_system = json!({
+            "messages": [
+                {
+                    "role": "system",
+                    "content": [{"type": "thinking", "thinking": "private"}]
+                }
+            ]
+        });
+        assert_eq!(
+            prepare_message(&mut foreign_system, &model("glm-5.4")),
+            Err("unsupported_provider_state")
+        );
+
+        let mut unknown_role = json!({
+            "messages": [{"role": "tool", "content": "nope"}]
+        });
+        assert_eq!(
+            prepare_message(&mut unknown_role, &model("glm-5.4")),
+            Err("invalid_message_role")
+        );
     }
 }
