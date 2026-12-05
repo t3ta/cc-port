@@ -84,10 +84,10 @@ pub(crate) struct SettingsPreparation {
     pub(crate) mcp_config: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) struct ShareWarning {
     item: &'static str,
-    reason: &'static str,
+    reason: String,
 }
 
 impl std::fmt::Display for ShareWarning {
@@ -96,8 +96,11 @@ impl std::fmt::Display for ShareWarning {
     }
 }
 
-fn warn_once(warnings: &mut Vec<ShareWarning>, item: &'static str, reason: &'static str) {
-    let warning = ShareWarning { item, reason };
+fn warn_once(warnings: &mut Vec<ShareWarning>, item: &'static str, reason: impl Into<String>) {
+    let warning = ShareWarning {
+        item,
+        reason: reason.into(),
+    };
     if !warnings.contains(&warning) {
         warnings.push(warning);
     }
@@ -1003,7 +1006,15 @@ fn resolve_optional_asset(
             Ok(None)
         }
         Err(SettingsError::LinkLoop) => {
-            warn_once(warnings, group, "skipped a cyclic symbolic link");
+            let reason = match fs::read_link(path) {
+                Ok(target) => format!(
+                    "skipped a cyclic symbolic link: {} -> {}",
+                    path.display(),
+                    target.display()
+                ),
+                Err(_) => format!("skipped a cyclic symbolic link: {}", path.display()),
+            };
+            warn_once(warnings, group, reason);
             Ok(None)
         }
         Err(error) => Err(error),
@@ -1664,6 +1675,21 @@ mod tests {
                     .any(|warning| warning.item == group && warning.reason.contains(reason))
             );
         }
+        // The cyclic warnings name the offending link and its target.
+        let cycle = shared.join("skills/cycle");
+        assert!(prepared.warnings.iter().any(|warning| {
+            warning.item == "skills"
+                && warning
+                    .reason
+                    .contains(&format!("{} -> cycle", cycle.display()))
+        }));
+        let agents = shared.join("agents");
+        assert!(prepared.warnings.iter().any(|warning| {
+            warning.item == "agents"
+                && warning
+                    .reason
+                    .contains(&format!("{} -> agents", agents.display()))
+        }));
         assert!(profile.join("skills/ok").is_dir());
         for path in ["skills/old", "skills/cycle", "skills/back", "agents"] {
             assert!(!entry_present(&profile.join(path)).unwrap());
