@@ -14,6 +14,7 @@ use crate::{
 pub(crate) struct ModelPlan {
     pub(crate) main: String,
     pub(crate) small: String,
+    pub(crate) initial_routes: [String; 2],
     pub(crate) subagent: Option<String>,
     pub(crate) fable: String,
     pub(crate) opus: String,
@@ -189,9 +190,13 @@ pub(crate) fn resolve(
             entry.public_id.as_str().to_owned()
         }
     };
+    let main_id = id(&main);
+    let small_id = id(&small);
+    let initial_routes = [route_label(&main, &main_id), route_label(&small, &small_id)];
     Ok(ModelPlan {
-        main: id(&main),
-        small: id(&small),
+        main: main_id,
+        small: small_id,
+        initial_routes,
         subagent: subagent.as_deref().map(id),
         fable: id(&fable),
         opus: id(&opus),
@@ -202,6 +207,14 @@ pub(crate) fn resolve(
         context,
         compact,
     })
+}
+
+fn route_label(entry: &ModelEntry, child_id: &str) -> String {
+    let mut target = format!("{}:{}", entry.provider, entry.upstream_id);
+    if child_id != entry.upstream_id && child_id != target {
+        target.push_str(&format!(" (child model: {child_id})"));
+    }
+    target
 }
 
 fn invalid_window() -> CliError {

@@ -71,6 +71,14 @@ ccport doctor --profile openai
 
 `ccport models` では、選択中のプロファイルのモデル一覧に加え、各スロットが解決したモデルと、`@glm/main`・`@glm/subagent`・`@glm/small`・OpenAI の `auto` などのエイリアスを確認できます。`ccport models --all` は既定のプロファイルを変更せず、設定済みの全プロファイルを表示します。`--json` で構造化出力を取得でき、`--refresh` を追加すると OpenAI のモデルキャッシュを認証設定ごとに一度だけ更新します。
 
+`ccport launch` は、起動時に `main` と `small` の接続先を標準エラーに表示します。
+
+```text
+ccport: Initial model routes: main -> claude:claude-opus-5-5 via proxy; small -> glm:glm-5.3 via proxy
+```
+
+表示にはプロバイダーと上流モデル ID が含まれ、OpenAI の `-fast` などでは Claude Code に渡すモデル ID も併記されます。`small` は `ANTHROPIC_SMALL_FAST_MODEL` として渡す ccport のスロットで、`haiku` スロットとは別です。この表示は起動時の指定であり、実際のリクエスト、fallback、起動後の `/model` による変更を記録するものではありません。`main` の初期モデルは `--model`（例: `ccport launch --profile mixed -- --model openai:gpt-6.2-sol`）、`CCPORT_MODEL`、プロファイルの `slots.main` の順で決まります。プロファイルの Claude Code 用 `settings.json` にある `model` は、ccport の初期接続先の選択には使われません。
+
 ## プロファイルの複製とモデル設定の変更
 
 TOML を手で編集せずに、既存のプロファイルからプロジェクト用の設定を作れます。
