@@ -84,7 +84,7 @@ ccport profiles show project
 
 設定ファイルがない場合、`init <name> --from <source>` は組み込みプロファイルを使います。複製先は元と同じ認証設定を参照しますが、認証データ・隔離設定・混在プロファイルの同意記録はコピーしません。プロファイルが既に存在する名前や、同名の隔離設定・同意記録が残っている名前には複製できません。既定のプロファイルは変わりません。
 
-`profiles set` は保存済みのプロファイルを編集します。`slots.main`、`slots.subagent`、`slots.small`、`slots.fable`、`slots.opus`、`slots.sonnet`、`slots.haiku` にはモデルを一つ指定します。`claude_models` は正規形式の Claude ID を空白区切りで一つ以上指定し、許可リスト全体を置き換えます。保存前に設定を検証しますが、プロバイダーには接続しません。保存時に TOML の書式が変わることがあります。ローカルでのモデル解決は `ccport models --profile project`、セットアップや認証状態は `ccport doctor --profile project` で確認できます。
+`profiles set` は保存済みのプロファイルを編集します。`slots.main`、`slots.subagent`、`slots.small`、`slots.fable`、`slots.opus`、`slots.sonnet`、`slots.haiku` にはモデルを一つ指定します。`claude_models` は正規形式の Claude ID を空白区切りで1〜1,000件指定し、許可リスト全体を置き換えます。保存前に設定を検証しますが、プロバイダーには接続しません。保存時に TOML の書式が変わることがあります。ローカルでのモデル解決は `ccport models --profile project`、セットアップや認証状態は `ccport doctor --profile project` で確認できます。
 
 ## OpenAI SIWC のプライバシーとアカウント管理
 

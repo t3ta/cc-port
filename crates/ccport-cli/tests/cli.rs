@@ -817,6 +817,50 @@ fn profile_model_edits_validate_builtin_aliases_without_an_openai_cache() {
 }
 
 #[test]
+fn profile_model_edits_enforce_the_runtime_allowlist_limit() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let ids: Vec<_> = (0..=1000).map(|i| format!("claude-fixture-{i}")).collect();
+    let set = |count| {
+        f.command()
+            .args(["profiles", "set", "mixed", "claude_models"])
+            .args(&ids[..count])
+            .output()
+            .unwrap()
+    };
+    status(&set(1000), 0);
+    let before = fs::read(f.config()).unwrap();
+    status(&set(1001), 2);
+    assert_eq!(fs::read(f.config()).unwrap(), before);
+}
+
+#[test]
+fn profile_clone_checks_the_non_overridden_isolated_root() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let custom_root = f.root().join("saved-root");
+    let original = fs::read_to_string(f.config()).unwrap();
+    for (root, config) in [
+        (f.root().join("xdg-config/cc-port/claude"), original.clone()),
+        (
+            custom_root.clone(),
+            format!("claude_root = {:?}\n{original}", custom_root),
+        ),
+    ] {
+        fs::write(f.config(), &config).unwrap();
+        fs::create_dir_all(root.join("profiles/old-profile")).unwrap();
+        let output = f
+            .command()
+            .env("CCPORT_CONFIG_DIR", f.root().join("temporary-override"))
+            .args(["profiles", "init", "old-profile", "--from", "mixed"])
+            .output()
+            .unwrap();
+        status(&output, 2);
+        assert_eq!(fs::read_to_string(f.config()).unwrap(), config);
+    }
+}
+
+#[test]
 fn profile_clone_rejects_existing_destination_state_including_custom_config_root() {
     let f = Fixture::new();
     f.init_profiles();

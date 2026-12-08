@@ -76,6 +76,8 @@ impl fmt::Debug for ProxyRuntime {
 }
 
 impl ProxyRuntime {
+    pub(crate) const MAX_CLAUDE_MODELS: usize = 1000;
+
     /// Construction validates configuration only; it does not access files, credentials, or the network.
     pub fn new(config: RuntimeConfig) -> Result<Self, ProxyError> {
         config.validate()?;
@@ -129,7 +131,7 @@ impl ProxyRuntime {
         for model in models {
             if model.provider() != ProviderId::Claude
                 || !unique.insert(model)
-                || unique.len() > 1000
+                || unique.len() > Self::MAX_CLAUDE_MODELS
             {
                 return Err(ProxyError::InvalidConfiguration("invalid_claude_models"));
             }

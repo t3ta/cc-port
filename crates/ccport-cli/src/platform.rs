@@ -54,6 +54,7 @@ pub(crate) struct Paths {
     pub(crate) config: PathBuf,
     pub(crate) state: PathBuf,
     pub(crate) claude_root: PathBuf,
+    default_claude_root: PathBuf,
     pub(crate) shared_root: PathBuf,
     /// Claude Code's global config for the shared source: `<share base>/.claude.json` when
     /// CCPORT_SHARE_BASE names a config dir, otherwise the default `~/.claude.json`.
@@ -68,11 +69,20 @@ impl Paths {
         if env
             .get("CCPORT_CONFIG_DIR")
             .is_none_or(|value| value.is_empty())
-            && let Some(root) = &config.claude_root
         {
-            paths.claude_root = root.clone();
+            paths.claude_root = self.claude_root_without_override(config).to_owned();
         }
         paths
+    }
+
+    pub(crate) fn claude_root_without_override<'a>(
+        &'a self,
+        config: &'a crate::config::Config,
+    ) -> &'a Path {
+        config
+            .claude_root
+            .as_deref()
+            .unwrap_or(&self.default_claude_root)
     }
 
     pub(crate) fn resolve(env: &Environment, cwd: PathBuf) -> Result<Self> {
@@ -101,10 +111,12 @@ impl Paths {
         } else {
             home.join(".claude.json")
         };
+        let default_claude_root = app.join("claude");
         Ok(Self {
             config: override_path("CCPORT_CONFIG_FILE", app.join("config.toml")),
             state: xdg("XDG_STATE_HOME", ".local/state").join("cc-port"),
-            claude_root: override_path("CCPORT_CONFIG_DIR", app.join("claude")),
+            claude_root: override_path("CCPORT_CONFIG_DIR", default_claude_root.clone()),
+            default_claude_root,
             shared_root,
             user_config,
             home,

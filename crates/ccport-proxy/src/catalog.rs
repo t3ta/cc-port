@@ -214,6 +214,10 @@ impl CatalogSnapshot {
         claude_models: Option<&BTreeSet<PublicModelId>>,
     ) -> Result<Self, ProxyError> {
         policy.validate()?;
+        if claude_models.is_some_and(|models| models.len() > crate::ProxyRuntime::MAX_CLAUDE_MODELS)
+        {
+            return Err(ProxyError::InvalidConfiguration("invalid_claude_models"));
+        }
         let statuses = policy
             .bindings
             .keys()

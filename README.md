@@ -86,7 +86,7 @@ ccport profiles show project
 
 When no configuration file exists, `init <name> --from <source>` uses the built-in profiles as its starting point. The clone points to the same credential bindings, but does not copy credential data, isolated settings, or mixed-profile consent. Choose an unused name: cloning refuses to overwrite a profile or reuse its leftover isolated settings or consent. The default profile stays unchanged.
 
-`profiles set` edits a profile in a saved configuration. Use one model for any of `slots.main`, `slots.subagent`, `slots.small`, `slots.fable`, `slots.opus`, `slots.sonnet`, or `slots.haiku`. For `claude_models`, give one or more space-separated canonical Claude IDs to replace the entire allowlist. Changes are checked before saving; they can reformat the TOML file and do not contact providers. Use `ccport models --profile project` to check local model resolution and `ccport doctor --profile project` to check your setup and credential status.
+`profiles set` edits a profile in a saved configuration. Use one model for any of `slots.main`, `slots.subagent`, `slots.small`, `slots.fable`, `slots.opus`, `slots.sonnet`, or `slots.haiku`. For `claude_models`, give 1 to 1,000 space-separated canonical Claude IDs to replace the entire allowlist. Changes are checked before saving; they can reformat the TOML file and do not contact providers. Use `ccport models --profile project` to check local model resolution and `ccport doctor --profile project` to check your setup and credential status.
 
 ## OpenAI SIWC privacy and account controls
 

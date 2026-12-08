@@ -257,9 +257,10 @@ pub(crate) fn clone_profile(
         ));
     }
     let cloned = config.get(source)?.clone();
-    let paths = paths.with_config(env, &config);
+    let effective_paths = paths.with_config(env, &config);
     for state_path in [
-        profile::claude_dir(&paths.claude_root, name),
+        profile::claude_dir(&effective_paths.claude_root, name),
+        profile::claude_dir(paths.claude_root_without_override(&config), name),
         mixed::consent_path(&paths.state, name),
     ] {
         match fs::symlink_metadata(state_path) {
