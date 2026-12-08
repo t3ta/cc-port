@@ -1468,6 +1468,133 @@ fn glm_key_login_and_logout_modify_only_the_owned_file_store() {
 }
 
 #[test]
+fn isolated_claude_auth_explains_how_to_sign_in_to_the_selected_profile() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let mut config = fs::read_to_string(f.config()).unwrap().replace(
+        "default_profile = 'openai'",
+        "default_profile = 'claude-work'",
+    );
+    for (name, mode) in [("claude-work", "isolated"), ("claude-temp", "ephemeral")] {
+        use std::fmt::Write;
+        writeln!(
+            config,
+            "\n[profiles.{name}]
+providers = ['claude']
+config_mode = '{mode}'
+credentials = {{ claude = 'claude-user' }}
+slots = {{ main = 'claude-opus-5-5', subagent = 'inherit', small = 'claude-opus-5-5' }}"
+        )
+        .unwrap();
+    }
+    fs::write(f.config(), config).unwrap();
+
+    let hint = |name| format!("ccport launch --profile {name} --config-mode isolated");
+    let command_prefix = "ccport launch --profile";
+    let unchecked = "Claude Code manages authentication. Sign-in has not been checked";
+    let client_managed = "Manage Claude Code authentication in Claude Code";
+    for (env_profile, explicit, expected_profile) in [
+        (None, None, Some("claude-work")),
+        (Some("mixed"), None, Some("mixed")),
+        (
+            Some("claude-temp"),
+            Some("claude-work"),
+            Some("claude-work"),
+        ),
+        (None, Some("claude-temp"), None),
+    ] {
+        for (action, code, diagnostic) in [("status", 0, unchecked), ("login", 2, client_managed)] {
+            let mut command = f.command();
+            command.args([
+                "auth",
+                action,
+                "--provider",
+                "claude",
+                "--source",
+                "claude-cli",
+            ]);
+            if let Some(profile) = env_profile {
+                command.env("CCPORT_PROFILE", profile);
+            }
+            if let Some(profile) = explicit {
+                command.args(["--profile", profile]);
+            }
+            let out = command.output().unwrap();
+            status(&out, code);
+            let text = String::from_utf8(if action == "status" {
+                out.stdout
+            } else {
+                out.stderr
+            })
+            .unwrap();
+            assert!(text.contains(diagnostic), "{text}");
+            if let Some(name) = expected_profile {
+                let expected = format!("If you are not signed in, run '{}'", hint(name));
+                assert!(text.contains(&expected), "{text}");
+            } else {
+                assert!(!text.contains(command_prefix), "{text}");
+            }
+        }
+    }
+
+    let mixed = f.exec(&["auth", "status", "--profile", "mixed"]);
+    status(&mixed, 2);
+    let mixed = String::from_utf8(mixed.stdout).unwrap();
+    assert_eq!(mixed.matches(command_prefix).count(), 1, "{mixed}");
+    assert!(
+        mixed.contains(&format!(
+            "claude: {unchecked} (claude-cli)\n  If you are not signed in"
+        )),
+        "{mixed}"
+    );
+
+    let structured = json(
+        &f.exec(&["auth", "status", "--provider", "claude", "--json"]),
+        0,
+    );
+    assert_eq!(structured["checks"][0]["code"], "client_managed_credential");
+    assert_eq!(structured["checks"][0]["message"], unchecked);
+    assert!(
+        !structured.to_string().contains(command_prefix),
+        "{structured}"
+    );
+
+    for (args, diagnostic) in [
+        (
+            &[
+                "auth",
+                "status",
+                "--profile",
+                "mixed",
+                "--provider",
+                "glm",
+                "--source",
+                "env",
+            ][..],
+            "Set up credentials first (env)",
+        ),
+        (
+            &[
+                "auth",
+                "logout",
+                "--profile",
+                "mixed",
+                "--provider",
+                "claude",
+            ][..],
+            client_managed,
+        ),
+        (&["doctor", "--profile", "mixed"][..], unchecked),
+    ] {
+        let out = f.exec(args);
+        status(&out, 2);
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(text.contains(diagnostic), "{args:?}: {text}");
+        assert!(!text.contains(command_prefix), "{args:?}: {text}");
+    }
+}
+
+#[test]
 fn glm_direct_injects_only_the_scoped_bearer_and_merges_compat_flags() {
     let f = Fixture::new();
     f.init_profiles();

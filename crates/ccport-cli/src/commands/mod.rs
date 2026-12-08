@@ -354,7 +354,7 @@ pub(crate) mod fixture {
                 exit,
             );
             check(
-                super::auth::run(fake, &policy, None, &FixedClock, true)
+                super::auth::run(fake, &policy, None, &FixedClock, true, None)
                     .await
                     .unwrap(),
                 exit,

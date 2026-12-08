@@ -69,6 +69,8 @@ ccport doctor --profile openai
 
 認証フローは provider により異なります。GLM API key は対話入力などの対応した安全な手段で設定し、コマンド引数やシェル履歴に置かないでください。`models` と `doctor` は既定ではローカル情報だけを確認します。`models --refresh` は明示的なリモートモデル取得、`doctor --live` は選択済み provider への probe を行うため、通常と異なる通信が発生します。`serve` は前景起動の loopback 専用 proxy です。
 
+`claude-cli` を使う `isolated` プロファイルでは、`ccport auth login` はログインを代行せず、`ccport auth status` もログイン状態を確認しません。未ログインの場合は `ccport launch --profile <name> --config-mode isolated` で対象プロファイルを起動し、その Claude Code セッション内でログインしてください。混合プロファイルは初回の対話起動時に引き続き同意を求めます。OpenAI スロットのモデルキャッシュがなく起動できない場合は、起動時の診断に従ってから再試行してください。
+
 `ccport models` では、選択中のプロファイルのモデル一覧に加え、各スロットが解決したモデルと、`@glm/main`・`@glm/subagent`・`@glm/small`・OpenAI の `auto` などのエイリアスを確認できます。`ccport models --all` は既定のプロファイルを変更せず、設定済みの全プロファイルを表示します。`--json` で構造化出力を取得でき、`--refresh` を追加すると OpenAI のモデルキャッシュを認証設定ごとに一度だけ更新します。
 
 `ccport launch` は、起動時に `main` と `small` の接続先を標準エラーに表示します。

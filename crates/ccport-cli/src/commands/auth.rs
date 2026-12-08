@@ -144,6 +144,7 @@ pub(crate) async fn run(
     provider: Option<ProviderId>,
     clock: &dyn Clock,
     json_output: bool,
+    sign_in_hint: Option<&str>,
 ) -> Result<Response> {
     let checks = collect(runtime, policy, provider, clock).await?;
     let mut text = String::new();
@@ -158,6 +159,15 @@ pub(crate) async fn run(
                 check.message,
                 source.map_or_else(String::new, |src| format!(" ({src})"))
             );
+            if !json_output
+                && let Some(hint) = sign_in_hint
+                && status.as_ref().is_some_and(|status| {
+                    status.mode == CredentialMode::ClaudeClient
+                        && status.state == CredentialState::ClientManaged
+                })
+            {
+                let _ = writeln!(text, "  {hint}");
+            }
             if check.provider == Some("openai") {
                 let label = |value: Option<bool>| match value {
                     Some(true) => "yes",
