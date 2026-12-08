@@ -3,11 +3,18 @@ pub(crate) mod sources;
 #[path = "catalog/wire.rs"]
 pub(crate) mod wire;
 
-use std::{borrow::Cow, collections::BTreeMap, num::NonZeroU32, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+    time::Duration,
+};
 
 use thiserror::Error;
 
-use crate::{CredentialProfileId, EffortId, ProviderId, ProxyError, PublicModelId};
+use crate::{
+    CredentialProfileId, EffortId, ProfileRoutingPolicy, ProviderId, ProxyError, PublicModelId,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -200,6 +207,25 @@ impl std::fmt::Debug for CatalogSnapshot {
 }
 
 impl CatalogSnapshot {
+    /// Builds just the static and dynamic-native routes, without loading credentials or the OpenAI cache.
+    /// This snapshot is for configuration validation, not for checking provider availability.
+    pub fn for_profile_validation(
+        policy: &ProfileRoutingPolicy,
+        claude_models: Option<&BTreeSet<PublicModelId>>,
+    ) -> Result<Self, ProxyError> {
+        policy.validate()?;
+        if claude_models.is_some_and(|models| models.len() > crate::ProxyRuntime::MAX_CLAUDE_MODELS)
+        {
+            return Err(ProxyError::InvalidConfiguration("invalid_claude_models"));
+        }
+        let statuses = policy
+            .bindings
+            .keys()
+            .map(|&provider| (provider, ModelAvailability::PlanNotVerified))
+            .collect();
+        sources::build(policy, &statuses, claude_models, None)
+    }
+
     /// Pure constructor with no dynamic model fallback.
     pub fn new(
         generation: u64,

@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand, error::ErrorKind};
 
 use crate::{
     diagnostic::CliError,
-    profile::{ConfigMode, Source},
+    profile::{ConfigMode, ModelSetting, Source},
 };
 
 pub(crate) const RESERVED: &[&str] = &[
@@ -164,7 +164,24 @@ pub(crate) enum Profiles {
     SetDefault {
         name: String,
     },
-    Init,
+    /// Create a configuration file or clone an existing profile
+    Init {
+        /// New profile name (requires --from)
+        #[arg(requires = "from")]
+        name: Option<String>,
+        /// Profile to clone
+        #[arg(long, requires = "name")]
+        from: Option<String>,
+    },
+    /// Update a saved profile's model slot or Claude model allowlist
+    Set {
+        name: String,
+        #[arg(value_enum)]
+        key: ModelSetting,
+        /// One model for a slot, or one or more IDs for the allowlist
+        #[arg(required = true, num_args = 1.., value_name = "MODEL")]
+        models: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]

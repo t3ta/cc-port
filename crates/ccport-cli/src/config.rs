@@ -10,12 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     diagnostic::{CliError, Result},
-    launch::settings::ShareOptions,
-    profile::{Credential, Profile, validate_name},
+    launch::{mixed, settings::ShareOptions},
+    platform::{Environment, Paths},
+    profile::{self, Credential, ModelSetting, Profile, validate_name},
 };
 
 const MAX_CONFIG: u64 = 256 * 1024;
 const DEFAULTS: &str = include_str!("defaults.toml");
+const LEGACY_PROFILE: &str = "codex";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -164,7 +166,7 @@ fn preflight_schema(input: &str) -> Result<()> {
             .get("profiles")
             .and_then(toml::Value::as_table)
             .is_some_and(|profiles| {
-                profiles.contains_key("codex")
+                profiles.contains_key(LEGACY_PROFILE)
                     || profiles.values().any(|profile| {
                         profile
                             .get("providers")
@@ -229,6 +231,88 @@ pub(crate) fn set_default(path: &Path, name: &str) -> Result<()> {
     write_atomic(path, updated.as_bytes(), false)
 }
 
+pub(crate) fn clone_profile(
+    path: &Path,
+    paths: &Paths,
+    env: &Environment,
+    name: &str,
+    source: &str,
+) -> Result<()> {
+    validate_name(name)?;
+    if name == LEGACY_PROFILE {
+        return Err(CliError::invalid(
+            "invalid_profile_name",
+            "This profile name is reserved for legacy configurations",
+        ));
+    }
+    let _lock = lock(path)?;
+    let Loaded {
+        mut config,
+        from_file,
+    } = load(path)?;
+    if config.profiles.contains_key(name) {
+        return Err(CliError::invalid(
+            "profile_exists",
+            "A profile with this name already exists",
+        ));
+    }
+    let cloned = config.get(source)?.clone();
+    let effective_paths = paths.with_config(env, &config);
+    for state_path in [
+        profile::claude_dir(&effective_paths.claude_root, name),
+        profile::claude_dir(paths.claude_root_without_override(&config), name),
+        mixed::consent_path(&paths.state, name),
+    ] {
+        match fs::symlink_metadata(state_path) {
+            Ok(_) => {
+                return Err(CliError::invalid(
+                    "profile_state_exists",
+                    "Isolated settings or consent already exists for this name. Choose a different profile name",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+            Err(_) => return Err(storage_failure()),
+        }
+    }
+    config.profiles.insert(name.to_owned(), cloned);
+    save_profile_update(path, &config, name, !from_file)
+}
+
+pub(crate) fn set_profile_models(
+    path: &Path,
+    name: &str,
+    key: ModelSetting,
+    models: Vec<String>,
+) -> Result<()> {
+    let _lock = lock(path)?;
+    let Loaded {
+        mut config,
+        from_file,
+    } = load(path)?;
+    if !from_file {
+        return Err(CliError::invalid(
+            "config_missing",
+            "No saved configuration. Run `ccport profiles init` first",
+        ));
+    }
+    validate_name(name)?;
+    config
+        .profiles
+        .get_mut(name)
+        .ok_or_else(|| CliError::invalid("unknown_profile", "Unknown profile"))?
+        .set_models(key, models)?;
+    save_profile_update(path, &config, name, false)
+}
+
+fn save_profile_update(path: &Path, config: &Config, name: &str, no_replace: bool) -> Result<()> {
+    let updated = toml::to_string_pretty(config).map_err(|_| storage_failure())?;
+    check_size(&updated)?;
+    preflight_schema(&updated)?;
+    let validated = Config::parse(&updated)?;
+    validated.get(name)?.validate_model_references(name)?;
+    write_atomic(path, updated.as_bytes(), no_replace)
+}
+
 fn read(path: &Path) -> Result<Option<String>> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -259,13 +343,18 @@ fn read(path: &Path) -> Result<Option<String>> {
                 storage_failure()
             }
         })?;
+    check_size(&text)?;
+    Ok(Some(text))
+}
+
+fn check_size(text: &str) -> Result<()> {
     if text.len() as u64 > MAX_CONFIG {
         return Err(CliError::invalid(
             "config_too_large",
             "The TOML configuration exceeds the size limit",
         ));
     }
-    Ok(Some(text))
+    Ok(())
 }
 
 fn trusted(metadata: &fs::Metadata, disallowed: u32) -> bool {

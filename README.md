@@ -73,6 +73,21 @@ Authentication flows vary by provider. Set a GLM API key through a supported sec
 
 `ccport models` shows the selected profile’s model list, resolved slot assignments, and available aliases such as `@glm/main`, `@glm/subagent`, `@glm/small`, and OpenAI’s `auto`. Use `ccport models --all` to inspect every configured profile without changing the default. Add `--json` for structured output or `--refresh` to update the OpenAI cache once per credential binding.
 
+## Clone and customize a profile
+
+Use these commands to create a project-specific variant without editing TOML by hand:
+
+```sh
+ccport profiles init project --from mixed
+ccport profiles set project slots.main claude-opus-5-5
+ccport profiles set project claude_models claude-opus-5-5
+ccport profiles show project
+```
+
+When no configuration file exists, `init <name> --from <source>` uses the built-in profiles as its starting point. The clone points to the same credential bindings, but does not copy credential data, isolated settings, or mixed-profile consent. Choose an unused name: cloning refuses to overwrite a profile or reuse its leftover isolated settings or consent. The default profile stays unchanged.
+
+`profiles set` edits a profile in a saved configuration. Use one model for any of `slots.main`, `slots.subagent`, `slots.small`, `slots.fable`, `slots.opus`, `slots.sonnet`, or `slots.haiku`. For `claude_models`, give 1 to 1,000 space-separated canonical Claude IDs to replace the entire allowlist. Changes are checked before saving; they can reformat the TOML file and do not contact providers. Use `ccport models --profile project` to check local model resolution and `ccport doctor --profile project` to check your setup and credential status.
+
 ## OpenAI SIWC privacy and account controls
 
 The v2 `openai` profile uses `source = "siwc"` and a separate `<state_dir>/siwc/` store (directories `0700`, files `0600`). Before first login, ccport presents a privacy and plan-use notice in `/dev/tty` and requires explicit consent before starting OAuth. SIWC access and refresh tokens remain inside ccport and are never passed to child-process environments or files. Managed launch shows `Using ChatGPT plan` and the [Usage page](https://chatgpt.com/settings/usage). This does not promise a fixed weekly reset period. `auth logout` clears the local session and attempts remote revocation; `auth logout --forget-registration` also removes the local registration. Local logout does not disconnect the app registration remotely: use ChatGPT Settings to disconnect it.

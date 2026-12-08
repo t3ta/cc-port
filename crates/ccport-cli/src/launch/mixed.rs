@@ -9,6 +9,12 @@ use serde_json::{Value, json};
 
 use crate::diagnostic::{CliError, Result};
 
+const CONSENT_DIR: &str = "mixed-consent";
+
+pub(crate) fn consent_path(state: &Path, name: &str) -> std::path::PathBuf {
+    state.join(CONSENT_DIR).join(format!("{name}.json"))
+}
+
 pub(crate) fn confirm_for_launch(
     state: &Path,
     policy: &ProfileRoutingPolicy,
@@ -22,7 +28,7 @@ pub(crate) fn confirm_for_launch(
 
 pub(crate) fn require_saved_consent(state: &Path, policy: &ProfileRoutingPolicy) -> Result<()> {
     let dir = consent_dir(state)?;
-    let path = dir.join(format!("{}.json", policy.name));
+    let path = consent_path(state, policy.name.as_str());
     if confirmed(&dir, &path, &consent_marker(policy))? {
         return Ok(());
     }
@@ -38,7 +44,7 @@ fn consent_dir(state: &Path) -> Result<std::path::PathBuf> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         _ => return Err(failed()),
     }
-    Ok(state.join("mixed-consent"))
+    Ok(state.join(CONSENT_DIR))
 }
 
 fn consent_marker(policy: &ProfileRoutingPolicy) -> Value {
@@ -64,7 +70,7 @@ fn confirm(
 ) -> Result<()> {
     let marker = consent_marker(policy);
     let dir = consent_dir(state)?;
-    let path = dir.join(format!("{}.json", policy.name));
+    let path = consent_path(state, policy.name.as_str());
     if confirmed(&dir, &path, &marker)? {
         return Ok(());
     }
