@@ -199,9 +199,14 @@ pub(crate) fn resolve(
             _ => value,
         });
     }
-    if compact.is_none_or(|value| value < 100_000) {
-        // Claude Code's modelSettings does not accept a smaller window.
-        glm_compact_windows.clear();
+    if options.mode != crate::profile::LaunchMode::Direct {
+        let aliases = catalog.aliases().filter_map(|(alias, entry)| {
+            glm_compact_windows
+                .get(entry.public_id.as_str())
+                .map(|&window| (alias.to_owned(), window))
+        });
+        let aliases: Vec<_> = aliases.collect();
+        glm_compact_windows.extend(aliases);
     }
     let main_id = id(&main);
     let small_id = id(&small);

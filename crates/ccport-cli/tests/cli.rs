@@ -3045,6 +3045,29 @@ exit 1
 
     let (explicit, _) = launch("2.1.339", Some("150000"));
     assert_eq!(explicit, "200000:150000:200000:150000");
+
+    let config = fs::read_to_string(f.config()).unwrap();
+    fs::write(
+        f.config(),
+        config.replace(
+            "[profiles.glm]",
+            "[profiles.glm]\naliases = { preview = 'glm:glm-9.9', favorite = 'glm:glm-5.4' }",
+        ),
+    )
+    .unwrap();
+    let (_, with_preview) = launch("2.1.339", None);
+    for name in ["glm:glm-5.4", "glm-5.4", "favorite"] {
+        assert_eq!(
+            with_preview["modelSettings"][name]["autoCompactWindow"], 800_000,
+            "route {name}"
+        );
+    }
+    assert_eq!(
+        with_preview["modelSettings"]["glm-5-turbo"]["autoCompactWindow"],
+        160_000
+    );
+    assert!(with_preview["modelSettings"]["preview"].is_null());
+    assert_eq!(with_preview["autoCompactWindow"], 160_000);
 }
 
 #[test]

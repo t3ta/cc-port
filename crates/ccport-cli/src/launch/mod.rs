@@ -417,8 +417,12 @@ async fn build_command(
             &config_dir.join("settings.json"),
         )?;
     }
-    if let Some(window) = models.compact
-        && !models.glm_compact_windows.is_empty()
+    if let Some(window) = models
+        .glm_compact_windows
+        .values()
+        .copied()
+        .min()
+        .filter(|window| *window >= 100_000) // modelSettings requires at least 100k.
         && !delegated
         && !skips_hooks
         && auto_compact::supported(
