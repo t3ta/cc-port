@@ -2998,7 +2998,11 @@ fn glm_launch_uses_model_specific_compaction_windows_on_supported_claude_code() 
         r#"#!/bin/sh
 set -eu
 if [ "$1" = --version ]; then
-    printf '%s (Claude Code)\n' "$(/bin/cat "$HOME/version")"
+    if [ "${PATH%%:*}" = "$HOME/legacy-bin" ]; then
+        printf '%s\n' '2.1.322 (Claude Code)'
+    else
+        printf '%s (Claude Code)\n' "$(/bin/cat "$HOME/version")"
+    fi
     exit 0
 fi
 printf '%s:%s:%s:%s:%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}" "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-}" "${CCPORT_STATUSLINE_CONTEXT-}" "${CCPORT_STATUSLINE_COMPACT-}" "${CCPORT_STATUSLINE_NATIVE-}"
@@ -3011,14 +3015,14 @@ done
 exit 1
 "#,
     );
-    let launch = |version, compact_override| {
+    let launch = |version, compact_override, extra: &[&str]| {
         fs::write(f.root().join("version"), version).unwrap();
         let mut command = f.command();
         command
-            .current_dir(f.root())
             .env("CCPORT_CLAUDE_BIN", &stub)
             .env("CCPORT_GLM_API_KEY", "dummy-glm-model-window")
-            .args(["launch", "--profile", "glm", "--", "--model", "glm:glm-5.4"]);
+            .args(["launch", "--profile", "glm", "--"])
+            .args(extra);
         if let Some(value) = compact_override {
             command.env("CCPORT_COMPACT_WINDOW", value);
         }
@@ -3031,7 +3035,7 @@ exit 1
             serde_json::from_str::<Value>(settings).unwrap(),
         )
     };
-    let (env, settings) = launch("2.1.339", None::<&str>);
+    let (env, settings) = launch("2.1.339", None::<&str>, &[]);
     assert_eq!(
         settings["modelSettings"]["glm:glm-5.4"]["autoCompactWindow"],
         800_000
@@ -3043,11 +3047,15 @@ exit 1
     assert_eq!(settings["autoCompactWindow"], 160_000);
     assert_eq!(env, "::::1");
 
-    let (legacy, settings) = launch("2.1.322", None);
+    let (legacy, settings) = launch("2.1.322", None, &[]);
     assert_eq!(legacy, "200000:160000:200000:160000:");
     assert!(settings["modelSettings"]["glm:glm-5.4"]["autoCompactWindow"].is_null());
 
-    let (explicit, _) = launch("2.1.339", Some("150000"));
+    let alternate_path = serde_json::json!({"env": {"PATH": format!("{}/legacy-bin:/bin:/usr/bin", f.root().display())}}).to_string();
+    let (legacy, _) = launch("2.1.339", None, &["--settings", &alternate_path]);
+    assert_eq!(legacy, "200000:160000:200000:160000:");
+
+    let (explicit, _) = launch("2.1.339", Some("150000"), &[]);
     assert_eq!(explicit, "200000:150000:200000:150000:");
 
     let config = fs::read_to_string(f.config()).unwrap();
@@ -3059,7 +3067,7 @@ exit 1
         ),
     )
     .unwrap();
-    let (_, with_preview) = launch("2.1.339", None);
+    let (_, with_preview) = launch("2.1.339", None, &[]);
     for name in ["glm:glm-5.4", "glm-5.4", "favorite"] {
         assert_eq!(
             with_preview["modelSettings"][name]["autoCompactWindow"], 800_000,

@@ -428,7 +428,7 @@ async fn build_command(
         && auto_compact::supported(
             &bin,
             &app.paths.cwd,
-            &app.paths.home,
+            &child_env,
             auto_compact::MODEL_WINDOWS_MIN_VERSION,
         )
         .await
@@ -464,7 +464,7 @@ async fn build_command(
         } else if !auto_compact::supported(
             &bin,
             &app.paths.cwd,
-            &app.paths.home,
+            &child_env,
             auto_compact::SWITCH_HOOKS_MIN_VERSION,
         )
         .await

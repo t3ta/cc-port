@@ -1,4 +1,6 @@
 use std::{
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, Write},
     path::Path,
@@ -25,16 +27,19 @@ pub(super) const MODEL_WINDOWS_MIN_VERSION: (u32, u32, u32) = (2, 1, 323);
 pub(super) async fn supported(
     bin: &Path,
     cwd: &Path,
-    home: &Path,
+    child_env: &BTreeMap<OsString, OsString>,
     minimum: (u32, u32, u32),
 ) -> bool {
     let probe = async {
+        // Match executable lookup in the real launch without forwarding credentials.
+        let lookup_env = ["PATH", "HOME"]
+            .into_iter()
+            .filter_map(|key| child_env.get(OsStr::new(key)).map(|value| (key, value)));
         let mut child = tokio::process::Command::new(bin)
             .arg("--version")
             .current_dir(cwd)
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", home)
+            .envs(lookup_env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
