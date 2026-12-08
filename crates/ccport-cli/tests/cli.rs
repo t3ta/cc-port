@@ -464,6 +464,7 @@ fn explicit_information_passthrough_runs_only_the_stub() {
         .unwrap();
     status(&result, 7);
     assert_eq!(result.stdout, b"stub-claude\n");
+    assert!(result.stderr.is_empty());
     assert!(!fixture.root().join("xdg-config").exists());
     let out = fixture.exec(&["--profile", "glm"]);
     status(&out, 2);
@@ -1253,6 +1254,8 @@ printf '{"type":"result","result":"fixture result","session_id":"aaaa1111-2222-3
     assert!(banner.contains("Using ChatGPT plan"));
     assert!(banner.contains("https://chatgpt.com/settings/usage"));
 
+    check_mixed_initial_model_routes(&f);
+
     let mut server = Running(
         command()
             .arg("mcp")
@@ -1320,6 +1323,62 @@ printf '{"type":"result","result":"fixture result","session_id":"aaaa1111-2222-3
     assert_eq!(child_exit(&mut server).code(), Some(0));
     reader.join().unwrap();
     f.assert_temp_clean();
+}
+
+fn check_mixed_initial_model_routes(f: &Fixture) {
+    let config = fs::read_to_string(f.config()).unwrap().replace(
+        "slots = { main = '@glm/main', subagent = 'inherit', small = '@glm/subagent' }\nallow_cross_provider",
+        "slots = { main = 'claude-opus-5-5', subagent = 'inherit', small = '@glm/subagent', opus = 'openai:gpt-fixture-z', sonnet = 'openai:gpt-fixture-a' }\nallow_cross_provider",
+    );
+    fs::write(f.config(), config).unwrap();
+    let profile = f.root().join("xdg-config/cc-port/claude/profiles/mixed");
+    fs::create_dir_all(&profile).unwrap();
+    let settings = br#"{"model":"opus[1m]"}"#;
+    fs::write(profile.join("settings.json"), settings).unwrap();
+    let stub = f.script(
+        "mixed-claude",
+        r#"#!/bin/sh
+set -eu
+[ "$ANTHROPIC_DEFAULT_OPUS_MODEL" = 'openai:gpt-fixture-z' ]
+[ "$ANTHROPIC_DEFAULT_SONNET_MODEL" = 'openai:gpt-fixture-a' ]
+while [ "$1" != --model ]; do shift; done
+[ "$2" = "$ANTHROPIC_MODEL" ]
+printf '%s\n' "$2" "$ANTHROPIC_SMALL_FAST_MODEL"
+"#,
+    );
+    for (environment, explicit, child_model, target) in [
+        (None, None, "claude-opus-5-5", "claude:claude-opus-5-5"),
+        (Some("@glm/main"), None, "glm:glm-5.4", "glm:glm-5.4"),
+        (
+            Some("@glm/main"),
+            Some("openai:gpt-fixture-z-fast"),
+            "openai:gpt-fixture-z-fast",
+            "openai:gpt-fixture-z (child model: openai:gpt-fixture-z-fast)",
+        ),
+    ] {
+        let mut command = f.command();
+        command
+            .args(["launch", "--profile", "mixed", "--", "-p", "fixture routes"])
+            .env("CCPORT_CLAUDE_BIN", &stub);
+        if let Some(value) = environment {
+            command.env("CCPORT_MODEL", value);
+        }
+        if let Some(value) = explicit {
+            command.args(["--model", value]);
+        }
+        let output = command.output().unwrap();
+        status(&output, 0);
+        assert_eq!(
+            output.stdout,
+            format!("{child_model}\nglm:glm-5.3\n").as_bytes()
+        );
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let expected = format!(
+            "ccport: Initial model routes: main -> {target} via proxy; small -> glm:glm-5.3 via proxy"
+        );
+        assert!(stderr.lines().any(|line| line == expected), "{stderr}");
+    }
+    assert_eq!(fs::read(profile.join("settings.json")).unwrap(), settings);
 }
 
 #[test]
@@ -1470,6 +1529,10 @@ printf 'direct fixture\n'
     ]);
     status(&result, 0);
     assert_eq!(result.stdout, b"direct fixture\n");
+    assert_eq!(
+        result.stderr,
+        b"ccport: Initial model routes: main -> glm:glm-5.4 via direct; small -> glm:glm-5.3 via direct\n"
+    );
     assert!(!f.root().join("xdg-state").exists());
     f.assert_temp_clean();
     status(&run(&["launch", "--profile", "openai", "--direct"]), 2);
@@ -1742,7 +1805,13 @@ exit 23
         .read_to_string(&mut stderr)
         .unwrap();
     assert_eq!(stdout, "stdout fixture\n");
-    assert_eq!(stderr, "stderr fixture\n");
+    assert_eq!(
+        stderr,
+        concat!(
+            "ccport: Initial model routes: main -> glm:glm-5.4 via proxy; small -> glm:glm-5.3 via proxy\n",
+            "stderr fixture\n"
+        )
+    );
     assert!(std::net::TcpStream::connect(addr).is_err());
     f.assert_temp_clean();
     let conflict = command()
@@ -1754,6 +1823,27 @@ exit 23
         .unwrap();
     status(&conflict, 2);
     assert!(!String::from_utf8_lossy(&conflict.stderr).contains("dummy-conflicting-value"));
+}
+
+#[test]
+fn initial_model_routes_do_not_require_writable_stderr() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let stub = f.script("claude", "#!/bin/sh\nprintf 'child ran\\n'\nexit 27\n");
+    for profile in ["glm", "mixed"] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = f
+            .command()
+            .env("CCPORT_CLAUDE_BIN", &stub)
+            .args(["launch", "--profile", profile, "--", "-p", "fixture"])
+            .stderr(Stdio::from(writer))
+            .output()
+            .unwrap();
+        status(&out, 27);
+        assert_eq!(out.stdout, b"child ran\n");
+        f.assert_temp_clean();
+    }
 }
 
 #[test]
@@ -2535,6 +2625,7 @@ printf '%s' "$header" > "$HOME/fixture-only-ingress"
     let ingress = fs::read_to_string(f.root().join("fixture-only-ingress")).unwrap();
     assert!(!stdout.contains(&ingress) && !stderr.contains(&ingress));
     assert!(!stderr.contains("non-protocol test stderr"));
+    assert!(!stderr.contains("Initial model routes"));
     let envelopes: Vec<Value> = stdout
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -2720,6 +2811,8 @@ fn mixed_saved_default_prompts_before_launch_and_remembers_consent() {
             "{}",
             String::from_utf8_lossy(&output)
         );
+        let route_was_printed = String::from_utf8_lossy(&output).contains("Initial model routes");
+        assert_eq!(route_was_printed, code == 29);
     }
     assert!(marker.is_file());
     assert!(f.root().join("started").exists());

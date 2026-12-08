@@ -10,6 +10,7 @@ use std::{
     collections::BTreeSet,
     ffi::OsString,
     future::pending,
+    io::{self, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -222,7 +223,8 @@ pub(crate) async fn run(
             request.delegation_policy,
         )?;
         if uses_chatgpt_plan {
-            eprintln!(
+            let _ = writeln!(
+                io::stderr().lock(),
                 "ccport: Using ChatGPT plan — Manage usage: https://chatgpt.com/settings/usage"
             );
         }
@@ -429,7 +431,7 @@ fn build_command(
             r#"{"mcpServers":{}}"#.into(),
         ]);
     }
-    match connection {
+    let route = match connection {
         Connection::Gateway {
             addr,
             ingress,
@@ -439,6 +441,7 @@ fn build_command(
             if let Some(append) = append {
                 args.push(append.into_argv());
             }
+            "proxy"
         }
         Connection::Direct(spec) => {
             child_env.insert("ANTHROPIC_BASE_URL".into(), spec.endpoint.clone().into());
@@ -452,8 +455,9 @@ fn build_command(
                 files.append_prompt(user, hint)?.into_os_string(),
             ]);
             denied_tools.extend(spec.disabled_tools.iter().map(|name| (*name).to_owned()));
+            "direct"
         }
-    }
+    };
     env::select_models(&mut child_env, &models);
     args.extend(["--model".into(), models.main.into()]);
     if let Some(fallback) = models.fallback {
@@ -472,6 +476,13 @@ fn build_command(
         .env_clear()
         .envs(child_env)
         .current_dir(&app.paths.cwd);
+    if !delegated {
+        let [main, small] = models.initial_routes;
+        let _ = writeln!(
+            io::stderr().lock(),
+            "ccport: Initial model routes: main -> {main} via {route}; small -> {small} via {route}"
+        );
+    }
     Ok((command, files))
 }
 

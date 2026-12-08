@@ -73,6 +73,14 @@ Authentication flows vary by provider. Set a GLM API key through a supported sec
 
 `ccport models` shows the selected profile’s model list, resolved slot assignments, and available aliases such as `@glm/main`, `@glm/subagent`, `@glm/small`, and OpenAI’s `auto`. Use `ccport models --all` to inspect every configured profile without changing the default. Add `--json` for structured output or `--refresh` to update the OpenAI cache once per credential binding.
 
+`ccport launch` reports the initial `main` and `small` routes on stderr, for example:
+
+```text
+ccport: Initial model routes: main -> claude:claude-opus-5-5 via proxy; small -> glm:glm-5.3 via proxy
+```
+
+The line shows the provider and upstream model ID, and also the Claude Code model ID for variants such as OpenAI `-fast`. `small` is the ccport slot passed as `ANTHROPIC_SMALL_FAST_MODEL`, not the `haiku` slot. The line describes the launch plan, not a record of requests, fallback, or later `/model` changes. To set the initial `main` model, use `--model` (for example, `ccport launch --profile mixed -- --model openai:gpt-6.2-sol`), `CCPORT_MODEL`, or the profile's `slots.main`, in that order. The profile's Claude Code `settings.json` `model` value does not select ccport's initial route.
+
 ## Clone and customize a profile
 
 Use these commands to create a project-specific variant without editing TOML by hand:
