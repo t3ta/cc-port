@@ -1328,7 +1328,7 @@ printf '{"type":"result","result":"fixture result","session_id":"aaaa1111-2222-3
 fn check_mixed_initial_model_routes(f: &Fixture) {
     let config = fs::read_to_string(f.config()).unwrap().replace(
         "slots = { main = '@glm/main', subagent = 'inherit', small = '@glm/subagent' }\nallow_cross_provider",
-        "slots = { main = 'claude-opus-5-5', subagent = 'inherit', small = '@glm/subagent', opus = 'openai:gpt-fixture-z', sonnet = 'openai:gpt-fixture-a' }\nallow_cross_provider",
+        "slots = { main = 'claude-opus-5-5', subagent = 'inherit', small = '@glm/subagent', opus = 'openai:gpt-fixture-z', sonnet = 'openai:gpt-fixture-a', haiku = 'glm:glm-5-turbo' }\nallow_cross_provider",
     );
     fs::write(f.config(), config).unwrap();
     let profile = f.root().join("xdg-config/cc-port/claude/profiles/mixed");
@@ -1341,6 +1341,7 @@ fn check_mixed_initial_model_routes(f: &Fixture) {
 set -eu
 [ "$ANTHROPIC_DEFAULT_OPUS_MODEL" = 'openai:gpt-fixture-z' ]
 [ "$ANTHROPIC_DEFAULT_SONNET_MODEL" = 'openai:gpt-fixture-a' ]
+[ "$ANTHROPIC_DEFAULT_HAIKU_MODEL" = 'glm:glm-5-turbo' ]
 while [ "$1" != --model ]; do shift; done
 [ "$2" = "$ANTHROPIC_MODEL" ]
 printf '%s\n' "$2" "$ANTHROPIC_SMALL_FAST_MODEL"
@@ -1830,13 +1831,18 @@ fn initial_model_routes_do_not_require_writable_stderr() {
     let f = Fixture::new();
     f.init_profiles();
     let stub = f.script("claude", "#!/bin/sh\nprintf 'child ran\\n'\nexit 27\n");
-    for profile in ["glm", "mixed"] {
+    for (profile, extra) in [
+        ("glm", &[][..]),
+        ("mixed", &[][..]),
+        ("glm", &["--bare"][..]),
+    ] {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         let out = f
             .command()
             .env("CCPORT_CLAUDE_BIN", &stub)
             .args(["launch", "--profile", profile, "--", "-p", "fixture"])
+            .args(extra)
             .stderr(Stdio::from(writer))
             .output()
             .unwrap();
@@ -1844,6 +1850,46 @@ fn initial_model_routes_do_not_require_writable_stderr() {
         assert_eq!(out.stdout, b"child ran\n");
         f.assert_temp_clean();
     }
+}
+
+#[test]
+fn initial_model_routes_do_not_wait_for_a_full_stderr_pipe() {
+    use std::os::fd::AsRawFd;
+
+    let f = Fixture::new();
+    f.init_profiles();
+    let stub = f.script("claude", "#!/bin/sh\nprintf 'child ran\\n'\nexit 27\n");
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let fd = writer.as_raw_fd();
+    // SAFETY: Change only the fixture's pipe writer, owned for the duration of these calls.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert!(flags >= 0);
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) },
+        0
+    );
+    for chunk in [&[0; 4096][..], &[0][..]] {
+        loop {
+            match writer.write(chunk) {
+                Ok(n) => assert!(n > 0),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("could not fill stderr fixture pipe: {error}"),
+            }
+        }
+    }
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags) }, 0);
+    let mut process = Running(
+        f.command()
+            .env("CCPORT_CLAUDE_BIN", &stub)
+            .args(["launch", "--profile", "glm", "--", "-p", "fixture"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(writer))
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(child_exit(&mut process).code(), Some(27));
+    drop(reader);
+    f.assert_temp_clean();
 }
 
 #[test]

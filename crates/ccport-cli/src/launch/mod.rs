@@ -9,9 +9,13 @@ pub(crate) mod supervise;
 use std::{
     collections::BTreeSet,
     ffi::OsString,
+    fs::File,
     future::pending,
     io::{self, Write},
+    os::fd::{AsFd, AsRawFd},
     path::{Path, PathBuf},
+    sync::{Mutex, mpsc},
+    thread,
     time::Duration,
 };
 
@@ -223,9 +227,9 @@ pub(crate) async fn run(
             request.delegation_policy,
         )?;
         if uses_chatgpt_plan {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "ccport: Using ChatGPT plan — Manage usage: https://chatgpt.com/settings/usage"
+            startup_notice(
+                "ccport: Using ChatGPT plan — Manage usage: https://chatgpt.com/settings/usage\n"
+                    .into(),
             );
         }
         let secret = execution
@@ -325,7 +329,7 @@ fn build_command(
         )
         .map_err(settings_error)?;
         for warning in &prepared.warnings {
-            eprintln!("ccport: warning: {warning}");
+            startup_notice(format!("ccport: warning: {warning}\n"));
         }
         // Delegated runs keep every settings source off so profile hooks and assets never load.
         user_source = prepared.user_source && !delegated;
@@ -335,8 +339,8 @@ fn build_command(
             .take_while(|arg| *arg != "--")
             .any(|arg| arg == "--bare" || arg == "--safe-mode");
         if user_source && skips_hooks {
-            eprintln!(
-                "ccport: warning: --bare and --safe-mode skip hooks, so skills, agents, and commands in the profile are not loaded"
+            startup_notice(
+                "ccport: warning: --bare and --safe-mode skip hooks, so skills, agents, and commands in the profile are not loaded\n".into(),
             );
             user_source = false;
         }
@@ -358,8 +362,8 @@ fn build_command(
             })
         {
             // The settings change guard could not run, so the profile must not be a live source.
-            eprintln!(
-                "ccport: warning: launch settings disable hooks, so skills, agents, and commands in the profile are not loaded"
+            startup_notice(
+                "ccport: warning: launch settings disable hooks, so skills, agents, and commands in the profile are not loaded\n".into(),
             );
             user_source = false;
         }
@@ -372,8 +376,8 @@ fn build_command(
         {
             // Explicit env reaches Claude Code only through the child environment, and the
             // profile's env in the user source would overwrite it there.
-            eprintln!(
-                "ccport: warning: --settings sets env that the profile also sets, so skills, agents, and commands in the profile are not loaded"
+            startup_notice(
+                "ccport: warning: --settings sets env that the profile also sets, so skills, agents, and commands in the profile are not loaded\n".into(),
             );
             user_source = false;
         }
@@ -478,12 +482,44 @@ fn build_command(
         .current_dir(&app.paths.cwd);
     if !delegated {
         let [main, small] = models.initial_routes;
-        let _ = writeln!(
-            io::stderr().lock(),
-            "ccport: Initial model routes: main -> {main} via {route}; small -> {small} via {route}"
-        );
+        startup_notice(format!(
+            "ccport: Initial model routes: main -> {main} via {route}; small -> {small} via {route}\n"
+        ));
     }
     Ok((command, files))
+}
+
+fn startup_notice(message: String) {
+    static WRITER: Mutex<()> = Mutex::new(());
+    let Ok(fd) = io::stderr().as_fd().try_clone_to_owned() else {
+        return;
+    };
+    let mut readiness = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: poll receives one initialized record and the owned descriptor remains open.
+    if unsafe { libc::poll(&mut readiness, 1, 0) } != 1 || readiness.revents != libc::POLLOUT {
+        return;
+    }
+    // Readiness can change before the write. Use a separate thread and descriptor so the
+    // launch does not wait indefinitely or modify the child's inherited descriptor flags.
+    let (finished, written) = mpsc::channel();
+    if thread::Builder::new()
+        .spawn(move || {
+            // If a previous write is still stalled, do not accumulate blocked writers.
+            let Ok(writer_guard) = WRITER.try_lock() else {
+                return;
+            };
+            let _ = File::from(fd).write_all(message.as_bytes());
+            drop(writer_guard);
+            let _ = finished.send(());
+        })
+        .is_ok()
+    {
+        let _ = written.recv_timeout(Duration::from_millis(100));
+    }
 }
 
 /// Whether explicit `--settings` env sets a variable that the profile's own settings.json sets.
