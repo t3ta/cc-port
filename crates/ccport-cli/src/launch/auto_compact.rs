@@ -1,5 +1,5 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Seek, Write},
     path::Path,
     process::Stdio,
@@ -226,6 +226,9 @@ fn evaluate(event: Event, path: &Path, initial: Option<&str>) -> io::Result<bool
     if !valid_label(&event.session_id) {
         return Err(io::Error::other("invalid session"));
     }
+    if tracking_disabled(path)? {
+        return Ok(false);
+    }
     let mut file = match open_state(path) {
         Ok(file) => file,
         // Only the launcher can create the state file. Without it neither hook can
@@ -238,10 +241,10 @@ fn evaluate(event: Event, path: &Path, initial: Option<&str>) -> io::Result<bool
         .map(|snapshot| snapshot.model);
     let next = match name {
         "PreCompact" => {
-            return Ok(matches!(
-                current,
-                Some(Observation::Confirmed { non_claude: true })
-            ));
+            return Ok(
+                matches!(current, Some(Observation::Confirmed { non_claude: true }))
+                    && !tracking_disabled(path)?,
+            );
         }
         "SessionStart" => match (event.source.as_deref(), event.model.as_deref()) {
             (_, Some(model)) => observed(Some(model)),
@@ -250,20 +253,36 @@ fn evaluate(event: Event, path: &Path, initial: Option<&str>) -> io::Result<bool
             _ => Observation::Unknown,
         },
         "PreModelSwitch" => {
-            let waiting = match current {
+            let mut waiting = match current {
                 Some(Observation::Pending { waiting, .. }) => waiting,
                 Some(Observation::Ambiguous) => return Ok(false),
                 _ => Vec::new(),
             };
-            match event.switch() {
-                Some(switch) if waiting.len() < MAX_PENDING_SWITCHES => {
+            if let Some(switch) = event.switch() {
+                // A rejected switch has no Post. The next Pre can show that the previous
+                // target was never applied, without discarding other delayed confirmations.
+                if waiting.last().is_some_and(|previous| {
+                    previous.from == switch.from && previous.to != switch.from
+                }) {
+                    waiting.pop();
+                }
+                if waiting.len() >= MAX_PENDING_SWITCHES {
+                    Observation::Ambiguous
+                } else {
                     let latest = switch.to.clone();
-                    let mut waiting = waiting;
                     waiting.push(switch);
                     Observation::Pending { latest, waiting }
                 }
-                _ => Observation::Ambiguous,
+            } else {
+                Observation::Ambiguous
             }
+        }
+        "PostModelSwitch" if event.source.as_deref() == Some("resume") => {
+            // A delayed resume notification is not a confirmation of an explicit switch.
+            if !matches!(current, Some(Observation::Resuming)) {
+                return Ok(false);
+            }
+            observed(event.to_model.as_deref())
         }
         "PostModelSwitch" => match current {
             Some(Observation::Pending {
@@ -286,9 +305,6 @@ fn evaluate(event: Event, path: &Path, initial: Option<&str>) -> io::Result<bool
                     Observation::Pending { latest, waiting }
                 }
             }
-            Some(Observation::Resuming) if event.source.as_deref() == Some("resume") => {
-                observed(event.to_model.as_deref())
-            }
             // Other Post notifications did not have a corresponding Pre. They can
             // invalidate the last observation, but cannot establish a third-party model.
             Some(Observation::Confirmed { .. }) => Observation::Unknown,
@@ -300,6 +316,23 @@ fn evaluate(event: Event, path: &Path, initial: Option<&str>) -> io::Result<bool
     Ok(false)
 }
 
+fn tracking_disabled(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path.with_extension("disabled")) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn disable_tracking(path: &Path) -> io::Result<()> {
+    // The marker is local to this launch, and we never replace or follow an existing file.
+    match File::create_new(path.with_extension("disabled")) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn run(input: impl Read, path: &Path, initial: Option<&str>) -> Response {
     let policy = || -> io::Result<bool> {
         let mut bytes = Vec::new();
@@ -309,8 +342,12 @@ pub(crate) fn run(input: impl Read, path: &Path, initial: Option<&str>) -> Respo
         {
             return Err(io::Error::other("invalid hook input"));
         }
-        let event = serde_json::from_slice(&bytes)?;
-        evaluate(event, path, initial)
+        let event: Event = serde_json::from_slice(&bytes)?;
+        let pre_switch = event.hook_event_name == "PreModelSwitch";
+        match evaluate(event, path, initial) {
+            Err(_) if pre_switch => disable_tracking(path).map(|()| false),
+            result => result,
+        }
     };
     match policy() {
         Ok(true) => Response {

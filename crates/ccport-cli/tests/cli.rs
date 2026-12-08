@@ -2886,6 +2886,15 @@ exit 1
     }
     assert_eq!(settings["hooks"]["PreCompact"][0]["matcher"], "auto");
     assert!(launch(&["--bare"])["hooks"]["PreCompact"].is_null());
+    let profile = f
+        .root()
+        .join("xdg-config/cc-port/claude/profiles/mixed/settings.json");
+    fs::write(profile, r#"{"disableAllHooks":true}"#).unwrap();
+    assert!(launch(&[])["hooks"]["PreCompact"].is_null());
+    assert_eq!(
+        launch(&["--settings", r#"{"disableAllHooks":false}"#])["hooks"]["PreCompact"][0]["matcher"],
+        "auto"
+    );
     f.assert_temp_clean();
 }
 
@@ -2950,6 +2959,24 @@ fn compaction_policy_follows_only_confirmed_main_session_switches() {
     assert!(compact("main", "auto"));
     assert!(!compact("main", "manual"));
 
+    switch("PreModelSwitch", glm, "unrecognized-model");
+    switch("PostModelSwitch", glm, "unrecognized-model");
+    assert!(!compact("main", "auto"));
+
+    switch("PreModelSwitch", "unrecognized-model", claude); // Cancelled; no Post hook.
+    switch("PreModelSwitch", "unrecognized-model", openai);
+    switch("PostModelSwitch", "unrecognized-model", openai);
+    assert!(compact("main", "auto"));
+
+    hook(json!({"hook_event_name":"SessionStart", "session_id":"main", "source":"resume"}));
+    switch("PreModelSwitch", glm, openai);
+    hook(
+        json!({"hook_event_name":"PostModelSwitch", "session_id":"main", "source":"resume", "from_model":claude, "to_model":glm}),
+    );
+    assert!(!compact("main", "auto"));
+    switch("PostModelSwitch", glm, openai);
+    assert!(compact("main", "auto"));
+
     hook(json!({"hook_event_name":"SessionStart", "session_id":"resumed", "source":"resume"}));
     assert!(!compact("resumed", "auto"));
     assert!(!compact("main", "auto"));
@@ -2961,6 +2988,16 @@ fn compaction_policy_follows_only_confirmed_main_session_switches() {
     fs::remove_file(&state).unwrap();
     assert!(!switch("PreModelSwitch", glm, claude));
     assert!(!compact("resumed", "auto"));
+
+    fs::write(&state, "").unwrap();
+    hook(json!({"hook_event_name":"SessionStart", "session_id":"main", "source":"startup"}));
+    assert!(compact("main", "auto"));
+    let original = state.with_extension("saved");
+    fs::rename(&state, &original).unwrap();
+    std::os::unix::fs::symlink(&original, &state).unwrap();
+    assert!(!switch("PreModelSwitch", openai, claude));
+    fs::rename(&original, &state).unwrap();
+    assert!(!compact("main", "auto"), "stale state must remain disabled");
 }
 
 #[test]

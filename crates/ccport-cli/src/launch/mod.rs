@@ -327,7 +327,7 @@ async fn build_command(
         .iter()
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--bare" || arg == "--safe-mode");
-    let mut auto_compact_conflict = skips_hooks || models.fallback.is_some();
+    let mut user_fallback_configured = false;
     // Without a settings source Claude Code ignores the profile's skills/, agents/ and commands/.
     let mut user_source = false;
     let mut mcp_config = None;
@@ -352,11 +352,6 @@ async fn build_command(
             .into_iter()
             .flatten()
             .any(hooks_disabled);
-        auto_compact_conflict |= hooks_disabled
-            || prepared.overlay.get("fallbackModel").is_some()
-            || settings_override
-                .as_ref()
-                .is_some_and(|value| value.get("fallbackModel").is_some());
         if user_source && skips_hooks {
             startup_notice(
                 "ccport: warning: --bare and --safe-mode skip hooks, so skills, agents, and commands in the profile are not loaded\n".into(),
@@ -388,6 +383,7 @@ async fn build_command(
         let base = if user_source {
             // Claude Code reads the profile's own values directly, so put them through the same
             // checks the generated settings get (unsafe env, bypassPermissions, credentials).
+            user_fallback_configured = prepared.overlay.get("fallbackModel").is_some();
             stage::validate(prepared.overlay, settings_override.clone())?;
             prepared.shared_only
         } else {
@@ -423,7 +419,12 @@ async fn build_command(
     }
     let files = stage::SessionFiles::new()?;
     if matches!(auto_compact, Some(profile::AutoCompact::ClaudeOnly)) && !delegated {
-        if auto_compact_conflict {
+        if skips_hooks
+            || hooks_disabled(&overlay)
+            || models.fallback.is_some()
+            || overlay.get("fallbackModel").is_some()
+            || user_fallback_configured
+        {
             startup_notice("ccport: warning: auto_compact = 'claude-only' is unavailable when hooks are disabled or a fallback model is configured\n".into());
         } else if !auto_compact::supported(&bin, &app.paths.cwd).await {
             startup_notice("ccport: warning: auto_compact = 'claude-only' requires Claude Code 2.1.295 or later\n".into());
