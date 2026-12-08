@@ -71,6 +71,8 @@ ccport doctor --profile openai
 
 Authentication flows vary by provider. Set a GLM API key through a supported secure method such as an interactive prompt; do not put it in command arguments or shell history. By default, `models` and `doctor` inspect local information only. `models --refresh` explicitly fetches remote model information, while `doctor --live` probes the selected provider; both perform network communication beyond the default behavior. `serve` runs a foreground, loopback-only proxy.
 
+For an `isolated` profile that uses `claude-cli`, `ccport auth login` does not sign in on your behalf, and `ccport auth status` does not verify your sign-in. If needed, run `ccport launch --profile <name> --config-mode isolated` and sign in inside that Claude Code session. Mixed profiles still ask for consent on the first interactive launch. If a launch stops because an OpenAI slot has no cached models, follow the launch diagnostic before trying again.
+
 `ccport models` shows the selected profile’s model list, resolved slot assignments, and available aliases such as `@glm/main`, `@glm/subagent`, `@glm/small`, and OpenAI’s `auto`. Use `ccport models --all` to inspect every configured profile without changing the default. Add `--json` for structured output or `--refresh` to update the OpenAI cache once per credential binding.
 
 `ccport launch` reports the initial `main` and `small` routes on stderr, for example:

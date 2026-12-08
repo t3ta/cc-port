@@ -475,11 +475,20 @@ impl Profile {
         self.launch_mode
     }
 
+    pub(crate) fn isolated_claude_sign_in_hint(&self, name: &str) -> Option<String> {
+        (self.config_mode == ConfigMode::Isolated).then(|| {
+            format!(
+                "If you are not signed in, run 'ccport launch --profile {name} --config-mode isolated', complete any launch setup, then sign in inside that Claude Code session."
+            )
+        })
+    }
+
     pub(crate) fn require_writable_auth(
         &self,
         config: &Config,
         provider: ProviderId,
         override_source: Option<Source>,
+        sign_in_hint: Option<&str>,
     ) -> Result<()> {
         let binding = self
             .credentials
@@ -506,7 +515,11 @@ impl Profile {
             Source::Env => "Credentials from environment variables cannot be changed here",
             Source::ClaudeCli => "Manage Claude Code authentication in Claude Code",
         };
-        Err(CliError::invalid("credential_source_read_only", detail))
+        let error = CliError::invalid("credential_source_read_only", detail);
+        Err(match (source, sign_in_hint) {
+            (Source::ClaudeCli, Some(hint)) => error.with_safe_detail(hint),
+            _ => error,
+        })
     }
 
     pub(crate) fn policy(&self, name: &str) -> Result<ProfileRoutingPolicy> {

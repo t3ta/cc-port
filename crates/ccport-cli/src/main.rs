@@ -217,13 +217,19 @@ fn run(command: Command) -> Result<Response> {
                 },
         } => {
             let loaded = config::load(app.config_file())?;
-            let (policy, runtime) = for_profile(
-                &app,
-                &loaded.config,
-                profile.as_deref(),
-                provider.zip(source),
-            )?;
-            async_local(auth::run(&runtime, &policy, provider, app.clock, json))
+            let config = &loaded.config;
+            let (name, selected) = profile::select(config, app.env, profile.as_deref())?;
+            let policy = selected.policy(name)?;
+            let runtime = for_policy(&app, config, selected, &policy, provider.zip(source))?;
+            let hint = selected.isolated_claude_sign_in_hint(name);
+            async_local(auth::run(
+                &runtime,
+                &policy,
+                provider,
+                app.clock,
+                json,
+                hint.as_deref(),
+            ))
         }
         Command::Auth {
             command:
@@ -256,7 +262,8 @@ fn run(command: Command) -> Result<Response> {
             }
             let loaded = config::load(app.config_file())?;
             let (name, selected) = profile::select(&loaded.config, app.env, profile.as_deref())?;
-            selected.require_writable_auth(&loaded.config, provider, source)?;
+            let hint = selected.isolated_claude_sign_in_hint(name);
+            selected.require_writable_auth(&loaded.config, provider, source, hint.as_deref())?;
             let (policy, runtime) = for_profile(
                 &app,
                 &loaded.config,
@@ -289,7 +296,7 @@ fn run(command: Command) -> Result<Response> {
             }
             let loaded = config::load(app.config_file())?;
             let (name, selected) = profile::select(&loaded.config, app.env, profile.as_deref())?;
-            selected.require_writable_auth(&loaded.config, provider, source)?;
+            selected.require_writable_auth(&loaded.config, provider, source, None)?;
             let (policy, runtime) = for_profile(
                 &app,
                 &loaded.config,
