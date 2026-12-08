@@ -223,7 +223,7 @@ Claude を含むプロファイルでは、`claude_models` で許可リストを
 
 Claude Code 2.1.323 以降では、ccport は GLM 単独プロファイルの自動コンパクト用ウィンドウをモデル別に設定します。たとえば `glm-5.4` は 800,000、`glm-5-turbo` は 160,000 トークンです。`/model` で切り替えた後は新しいモデルの値が使われます。`/autocompact` で現在の値を確認できます。これは実際の発動トークン数ではありません。
 
-旧バージョンの Claude Code や `CCPORT_MAX_CONTEXT_TOKENS`・`CCPORT_COMPACT_WINDOW` で全体の上限を明示した場合は、従来のプロセス単位の設定を使います。混在プロファイルの `auto_compact = "claude-only"` とは別の機能です。
+旧バージョンの Claude Code、`--bare`・`--safe-mode` での起動、MCP 委譲、または `CCPORT_MAX_CONTEXT_TOKENS`・`CCPORT_COMPACT_WINDOW` で全体の上限を明示した場合は、従来のプロセス単位の設定を使います。混在プロファイルの `auto_compact = "claude-only"` とは別の機能です。
 
 ### 委譲ポリシー（任意）
 

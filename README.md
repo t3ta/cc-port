@@ -225,7 +225,7 @@ Cached OpenAI models that advertise priority processing also appear as `openai:<
 
 With Claude Code 2.1.323 or later, ccport sets the auto-compaction window per model on GLM-only profiles: for example, 800,000 tokens for `glm-5.4` and 160,000 for `glm-5-turbo`. Switching with `/model` uses the new model's window. Use `/autocompact` to see the current window; the actual trigger is below this value.
 
-Older Claude Code versions and launches with an explicit `CCPORT_MAX_CONTEXT_TOKENS` or `CCPORT_COMPACT_WINDOW` retain the process-wide settings. This is separate from `auto_compact = "claude-only"` on mixed profiles.
+Older Claude Code versions, launches with `--bare` or `--safe-mode`, MCP delegation, and launches with an explicit `CCPORT_MAX_CONTEXT_TOKENS` or `CCPORT_COMPACT_WINDOW` retain the process-wide settings. This is separate from `auto_compact = "claude-only"` on mixed profiles.
 
 ### Optional delegation policy
 

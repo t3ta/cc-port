@@ -428,6 +428,7 @@ async fn build_command(
         && auto_compact::supported(
             &bin,
             &app.paths.cwd,
+            &app.paths.home,
             auto_compact::MODEL_WINDOWS_MIN_VERSION,
         )
         .await
@@ -446,6 +447,10 @@ async fn build_command(
         // Let Claude Code report context usage instead of rewriting it using the old minima.
         models.context = None;
         models.compact = None;
+        child_env.insert(
+            crate::commands::statusline::NATIVE_USAGE_ENV.into(),
+            "1".into(),
+        );
     }
     let files = stage::SessionFiles::new()?;
     if matches!(auto_compact, Some(profile::AutoCompact::ClaudeOnly)) && !delegated {
@@ -459,6 +464,7 @@ async fn build_command(
         } else if !auto_compact::supported(
             &bin,
             &app.paths.cwd,
+            &app.paths.home,
             auto_compact::SWITCH_HOOKS_MIN_VERSION,
         )
         .await

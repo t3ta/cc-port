@@ -22,13 +22,19 @@ pub(super) const SWITCH_HOOKS_MIN_VERSION: (u32, u32, u32) = (2, 1, 295);
 // Custom model IDs default to a 1M context starting in this version.
 pub(super) const MODEL_WINDOWS_MIN_VERSION: (u32, u32, u32) = (2, 1, 323);
 
-pub(super) async fn supported(bin: &Path, cwd: &Path, minimum: (u32, u32, u32)) -> bool {
+pub(super) async fn supported(
+    bin: &Path,
+    cwd: &Path,
+    home: &Path,
+    minimum: (u32, u32, u32),
+) -> bool {
     let probe = async {
         let mut child = tokio::process::Command::new(bin)
             .arg("--version")
             .current_dir(cwd)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

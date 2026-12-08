@@ -2117,6 +2117,10 @@ fn non_tty_launch_forwards_int_term_and_hup_to_its_child() {
         let stub = f.script(
             "claude",
             r#"#!/bin/sh
+if [ "${1-}" = --version ]; then
+    printf '%s\n' '2.1.339 (Claude Code)'
+    exit 0
+fi
 trap 'exit 21' INT
 trap 'exit 22' TERM
 trap 'exit 23' HUP
@@ -2994,10 +2998,10 @@ fn glm_launch_uses_model_specific_compaction_windows_on_supported_claude_code() 
         r#"#!/bin/sh
 set -eu
 if [ "$1" = --version ]; then
-    printf '%s (Claude Code)\n' "$(/bin/cat version)"
+    printf '%s (Claude Code)\n' "$(/bin/cat "$HOME/version")"
     exit 0
 fi
-printf '%s:%s:%s:%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}" "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-}" "${CCPORT_STATUSLINE_CONTEXT-}" "${CCPORT_STATUSLINE_COMPACT-}"
+printf '%s:%s:%s:%s:%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}" "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-}" "${CCPORT_STATUSLINE_CONTEXT-}" "${CCPORT_STATUSLINE_COMPACT-}" "${CCPORT_STATUSLINE_NATIVE-}"
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --settings ]; then
         exec /bin/cat "$2"
@@ -3037,14 +3041,14 @@ exit 1
         160_000
     );
     assert_eq!(settings["autoCompactWindow"], 160_000);
-    assert_eq!(env, ":::");
+    assert_eq!(env, "::::1");
 
     let (legacy, settings) = launch("2.1.322", None);
-    assert_eq!(legacy, "200000:160000:200000:160000");
+    assert_eq!(legacy, "200000:160000:200000:160000:");
     assert!(settings["modelSettings"]["glm:glm-5.4"]["autoCompactWindow"].is_null());
 
     let (explicit, _) = launch("2.1.339", Some("150000"));
-    assert_eq!(explicit, "200000:150000:200000:150000");
+    assert_eq!(explicit, "200000:150000:200000:150000:");
 
     let config = fs::read_to_string(f.config()).unwrap();
     fs::write(
@@ -3545,6 +3549,30 @@ fn distribution_includes_upstream_attribution() {
     for attribution in ["Raine Virta", "Cobra Projects", "StringKe", "f668c61"] {
         assert!(notices.contains(attribution));
     }
+}
+
+#[test]
+fn statusline_displays_native_usage_for_model_specific_windows() {
+    let f = Fixture::new();
+    let run = |bytes: &[u8]| {
+        let mut child = f
+            .command()
+            .arg("statusline")
+            .env("CCPORT_STATUSLINE_NATIVE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let usage = run(br#"{"context_window":{"used_percentage":25}}"#);
+    status(&usage, 0);
+    assert_eq!(usage.stdout, b"Context 25%\n");
+    let initial = run(br#"{"context_window":{"used_percentage":null}}"#);
+    status(&initial, 0);
+    assert!(initial.stdout.is_empty());
 }
 
 #[test]
