@@ -1,8 +1,8 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use ccport_proxy::{
     CatalogSnapshot, EffortCapabilities, ModelAvailability, ModelEntry, ModelVisibility,
-    ProfileRoutingPolicy,
+    ProfileRoutingPolicy, ProviderId,
 };
 
 use super::argv::ClaudeArgs;
@@ -24,6 +24,7 @@ pub(crate) struct ModelPlan {
     pub(crate) effort: Option<String>,
     pub(crate) context: Option<u32>,
     pub(crate) compact: Option<u32>,
+    pub(crate) glm_compact_windows: BTreeMap<String, u32>,
 }
 
 pub(crate) fn resolve_model<'a>(
@@ -126,7 +127,7 @@ pub(crate) fn resolve(
             ));
         }
     }
-    // Consider every selectable model because the child settings apply to the entire process.
+    // Older clients and explicit global overrides still need a common safe window.
     let active = catalog
         .entries()
         .iter()
@@ -136,6 +137,18 @@ pub(crate) fn resolve(
                 && policy.bindings.get(&entry.provider) == Some(&entry.credential_profile)
         })
         .chain(selected.into_iter().flatten());
+    let id = |entry: &ModelEntry| {
+        if options.mode == crate::profile::LaunchMode::Direct {
+            entry.upstream_id.clone()
+        } else {
+            entry.public_id.as_str().to_owned()
+        }
+    };
+    let model_scoped = policy.allowed.len() == 1
+        && policy.allowed.contains(&ProviderId::Glm)
+        && options.context.is_none()
+        && options.compact.is_none();
+    let mut glm_compact_windows = BTreeMap::new();
     let mut context = None;
     let mut compact = None;
     let mut unknown_window = false;
@@ -161,6 +174,9 @@ pub(crate) fn resolve(
             .min(input);
         context = Some(context.map_or(max_context, |prior: u32| prior.min(max_context)));
         compact = Some(compact.map_or(recommended, |prior: u32| prior.min(recommended)));
+        if model_scoped {
+            glm_compact_windows.insert(id(entry), recommended);
+        }
     }
     if unknown_window {
         // Do not fabricate a narrow window (e.g. 128k/100k) when models such as Claude or
@@ -183,13 +199,10 @@ pub(crate) fn resolve(
             _ => value,
         });
     }
-    let id = |entry: &ModelEntry| {
-        if options.mode == crate::profile::LaunchMode::Direct {
-            entry.upstream_id.clone()
-        } else {
-            entry.public_id.as_str().to_owned()
-        }
-    };
+    if compact.is_none_or(|value| value < 100_000) {
+        // Claude Code's modelSettings does not accept a smaller window.
+        glm_compact_windows.clear();
+    }
     let main_id = id(&main);
     let small_id = id(&small);
     let initial_routes = [route_label(&main, &main_id), route_label(&small, &small_id)];
@@ -206,6 +219,7 @@ pub(crate) fn resolve(
         effort: effort.map(str::to_owned),
         context,
         compact,
+        glm_compact_windows,
     })
 }
 

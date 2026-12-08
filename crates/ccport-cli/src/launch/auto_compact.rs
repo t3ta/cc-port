@@ -18,9 +18,11 @@ const STATE_FILE: &str = "auto-compact.json";
 const MAX_EVENT: u64 = 64 * 1024;
 const MAX_STATE: u64 = 8192;
 const MAX_PENDING_SWITCHES: usize = 8;
-const MIN_VERSION: (u32, u32, u32) = (2, 1, 295);
+pub(super) const SWITCH_HOOKS_MIN_VERSION: (u32, u32, u32) = (2, 1, 295);
+// Custom model IDs default to a 1M context starting in this version.
+pub(super) const MODEL_WINDOWS_MIN_VERSION: (u32, u32, u32) = (2, 1, 323);
 
-pub(super) async fn supported(bin: &Path, cwd: &Path) -> bool {
+pub(super) async fn supported(bin: &Path, cwd: &Path, minimum: (u32, u32, u32)) -> bool {
     let probe = async {
         let mut child = tokio::process::Command::new(bin)
             .arg("--version")
@@ -50,7 +52,7 @@ pub(super) async fn supported(bin: &Path, cwd: &Path) -> bool {
             parts.next()?.parse().ok()?,
             parts.next()?.parse().ok()?,
         );
-        (parts.next().is_none() && version >= MIN_VERSION).then_some(())
+        (parts.next().is_none() && version >= minimum).then_some(())
     };
     matches!(
         tokio::time::timeout(Duration::from_secs(2), probe).await,

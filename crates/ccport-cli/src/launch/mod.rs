@@ -320,7 +320,7 @@ async fn build_command(
         mut denied_tools,
         auto_compact,
         resume,
-        models,
+        mut models,
     } = plan;
     // --bare and --safe-mode skip settings hooks.
     let skips_hooks = argv
@@ -417,6 +417,32 @@ async fn build_command(
             &config_dir.join("settings.json"),
         )?;
     }
+    if let Some(window) = models.compact
+        && !models.glm_compact_windows.is_empty()
+        && !delegated
+        && !skips_hooks
+        && auto_compact::supported(
+            &bin,
+            &app.paths.cwd,
+            auto_compact::MODEL_WINDOWS_MIN_VERSION,
+        )
+        .await
+    {
+        let model_settings: serde_json::Map<String, Value> = models
+            .glm_compact_windows
+            .iter()
+            .map(|(id, window)| (id.clone(), serde_json::json!({"autoCompactWindow": window})))
+            .collect();
+        // Manual /model IDs outside the catalog keep the conservative default.
+        settings::merge_values(
+            &mut overlay,
+            serde_json::json!({"autoCompactWindow": window, "modelSettings": model_settings}),
+        );
+        // The global environment variables would cap every model and override modelSettings.
+        // Let Claude Code report context usage instead of rewriting it using the old minima.
+        models.context = None;
+        models.compact = None;
+    }
     let files = stage::SessionFiles::new()?;
     if matches!(auto_compact, Some(profile::AutoCompact::ClaudeOnly)) && !delegated {
         if skips_hooks
@@ -426,7 +452,13 @@ async fn build_command(
             || user_fallback_configured
         {
             startup_notice("ccport: warning: auto_compact = 'claude-only' is unavailable when hooks are disabled or a fallback model is configured\n".into());
-        } else if !auto_compact::supported(&bin, &app.paths.cwd).await {
+        } else if !auto_compact::supported(
+            &bin,
+            &app.paths.cwd,
+            auto_compact::SWITCH_HOOKS_MIN_VERSION,
+        )
+        .await
+        {
             startup_notice("ccport: warning: auto_compact = 'claude-only' requires Claude Code 2.1.295 or later\n".into());
         } else {
             auto_compact::install(

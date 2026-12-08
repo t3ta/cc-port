@@ -219,6 +219,12 @@ Claude を含むプロファイルでは、`claude_models` で許可リストを
 
 キャッシュ済みの OpenAI モデルのうち、優先処理に対応するものは `openai:<slug>-fast` としても表示されます。対応情報がない場合も従来どおり `-fast` を表示します。同じ上流モデルを呼び、Responses リクエストに `service_tier = "priority"` を付けます（例：`sonnet = 'openai:gpt-6-luna-fast'`）。サーバーが掲載した slug は上書きせず、すでに `-fast` で終わる slug からは派生させません。Sign in with ChatGPT では `"priority"` を要求しても、上流の応答が `service_tier = "default"` を返すことがあります。プランの利用量への計上は [Usage ページ](https://chatgpt.com/settings/usage)で確認してください。
 
+### GLM 単独プロファイルの自動コンパクト
+
+Claude Code 2.1.323 以降では、ccport は GLM 単独プロファイルの自動コンパクト用ウィンドウをモデル別に設定します。たとえば `glm-5.4` は 800,000、`glm-5-turbo` は 160,000 トークンです。`/model` で切り替えた後は新しいモデルの値が使われます。`/autocompact` で現在の値を確認できます。これは実際の発動トークン数ではありません。
+
+旧バージョンの Claude Code や `CCPORT_MAX_CONTEXT_TOKENS`・`CCPORT_COMPACT_WINDOW` で全体の上限を明示した場合は、従来のプロセス単位の設定を使います。混在プロファイルの `auto_compact = "claude-only"` とは別の機能です。
+
 ### 委譲ポリシー（任意）
 
 `[sharing]` の `agent_delegation_policy = true` で `PreToolUse` と `ConfigChange` のフックを登録します。起動時に `CCPORT_DELEGATION_AGENTS` をカンマ区切りで設定すると、列挙した agent への最上位からの委譲だけを許可します。一覧が空の場合は委譲を拒否し、ネスト深度を確認できない呼び出しやセッション中の設定変更も拒否します。Claude Code 自体の権限を付与する機能ではありません。

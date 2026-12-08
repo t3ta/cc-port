@@ -2986,6 +2986,68 @@ done
 }
 
 #[test]
+fn glm_launch_uses_model_specific_compaction_windows_on_supported_claude_code() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let stub = f.script(
+        "claude",
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+    printf '%s (Claude Code)\n' "$(/bin/cat version)"
+    exit 0
+fi
+printf '%s:%s:%s:%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}" "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-}" "${CCPORT_STATUSLINE_CONTEXT-}" "${CCPORT_STATUSLINE_COMPACT-}"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --settings ]; then
+        exec /bin/cat "$2"
+    fi
+    shift
+done
+exit 1
+"#,
+    );
+    let launch = |version, compact_override| {
+        fs::write(f.root().join("version"), version).unwrap();
+        let mut command = f.command();
+        command
+            .current_dir(f.root())
+            .env("CCPORT_CLAUDE_BIN", &stub)
+            .env("CCPORT_GLM_API_KEY", "dummy-glm-model-window")
+            .args(["launch", "--profile", "glm", "--", "--model", "glm:glm-5.4"]);
+        if let Some(value) = compact_override {
+            command.env("CCPORT_COMPACT_WINDOW", value);
+        }
+        let result = command.output().unwrap();
+        status(&result, 0);
+        let text = String::from_utf8(result.stdout).unwrap();
+        let (env, settings) = text.split_once('\n').unwrap();
+        (
+            env.to_owned(),
+            serde_json::from_str::<Value>(settings).unwrap(),
+        )
+    };
+    let (env, settings) = launch("2.1.339", None::<&str>);
+    assert_eq!(
+        settings["modelSettings"]["glm:glm-5.4"]["autoCompactWindow"],
+        800_000
+    );
+    assert_eq!(
+        settings["modelSettings"]["glm:glm-5-turbo"]["autoCompactWindow"],
+        160_000
+    );
+    assert_eq!(settings["autoCompactWindow"], 160_000);
+    assert_eq!(env, ":::");
+
+    let (legacy, settings) = launch("2.1.322", None);
+    assert_eq!(legacy, "200000:160000:200000:160000");
+    assert!(settings["modelSettings"]["glm:glm-5.4"]["autoCompactWindow"].is_null());
+
+    let (explicit, _) = launch("2.1.339", Some("150000"));
+    assert_eq!(explicit, "200000:150000:200000:150000");
+}
+
+#[test]
 fn mixed_installs_managed_compaction_hooks_only_when_requested() {
     let f = Fixture::new();
     f.init_profiles();
