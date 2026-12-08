@@ -113,16 +113,14 @@ pub(crate) async fn capture(
             "Could not exchange data with the delegated process",
         )
     };
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| capture_error())?;
-    let mut group = ProcessGroup(child.id());
+    let (mut child, mut group) = ProcessGroup::spawn(
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true),
+    )
+    .map_err(|_| capture_error())?;
     let mut stdin = child.stdin.take().ok_or_else(capture_error)?;
     let stdout = child.stdout.take().ok_or_else(capture_error)?;
     let exchange = async move {
@@ -221,9 +219,17 @@ async fn supervise(
     }
 }
 
-struct ProcessGroup(Option<u32>);
+pub(super) struct ProcessGroup(Option<u32>);
 
 impl ProcessGroup {
+    pub(super) fn spawn(command: &mut Command) -> std::io::Result<(Child, Self)> {
+        #[cfg(unix)]
+        command.process_group(0);
+        let child = command.spawn()?;
+        let group = Self(child.id());
+        Ok((child, group))
+    }
+
     fn signal(&self, signal: i32) {
         #[cfg(unix)]
         if let Some(pgid) = self

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
-use super::stage::SessionFiles;
+use super::{stage::SessionFiles, supervise::ProcessGroup};
 use crate::diagnostic::{CliError, Output, Response, Result};
 
 const STATE_FILE: &str = "auto-compact.json";
@@ -35,17 +35,18 @@ pub(super) async fn supported(
         let lookup_env = ["PATH", "HOME"]
             .into_iter()
             .filter_map(|key| child_env.get(OsStr::new(key)).map(|value| (key, value)));
-        let mut child = tokio::process::Command::new(bin)
-            .arg("--version")
-            .current_dir(cwd)
-            .env_clear()
-            .envs(lookup_env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
+        let (mut child, _group) = ProcessGroup::spawn(
+            tokio::process::Command::new(bin)
+                .arg("--version")
+                .current_dir(cwd)
+                .env_clear()
+                .envs(lookup_env)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true),
+        )
+        .ok()?;
         let mut stdout = child.stdout.take()?.take(128);
         let mut output = String::new();
         stdout.read_to_string(&mut output).await.ok()?;

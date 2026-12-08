@@ -2990,6 +2990,35 @@ done
 }
 
 #[test]
+fn glm_launch_stops_descendants_of_a_timed_out_version_probe() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let stub = f.script(
+        "claude",
+        r#"#!/bin/sh
+set -eu
+if [ "${1-}" = --version ]; then
+    (/bin/sleep 3; printf survived > "$HOME/probe-survived") &
+    printf started > "$HOME/probe-started"
+    wait
+else
+    /bin/sleep 2
+    test -f "$HOME/probe-started" && test ! -e "$HOME/probe-survived"
+fi
+"#,
+    );
+    let output = f
+        .command()
+        .env("CCPORT_CLAUDE_BIN", &stub)
+        .env("CCPORT_GLM_API_KEY", "dummy-glm-probe-timeout")
+        .args(["launch", "--profile", "glm"])
+        .output()
+        .unwrap();
+    assert!(!f.root().join("probe-survived").exists());
+    status(&output, 0);
+}
+
+#[test]
 fn glm_launch_uses_model_specific_compaction_windows_on_supported_claude_code() {
     let f = Fixture::new();
     f.init_profiles();
