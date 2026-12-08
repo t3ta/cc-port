@@ -114,6 +114,19 @@ fn run(command: Command) -> Result<Response> {
         Command::Hook {
             command: dispatch::Hook::UserSettings,
         } => return Ok(hook::run_user_settings(io::stdin().lock())),
+        Command::Hook {
+            command:
+                dispatch::Hook::AutoCompact {
+                    state,
+                    initial_model,
+                },
+        } => {
+            return Ok(launch::auto_compact::run(
+                io::stdin().lock(),
+                &state,
+                initial_model.as_deref(),
+            ));
+        }
         Command::Serve { bind, .. } => serve::validate_bind(bind)?,
         Command::Statusline => {
             return statusline::run(&parent, &cwd, io::stdin().lock(), io::stdout()).map(no_output);

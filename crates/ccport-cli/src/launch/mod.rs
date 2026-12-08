@@ -1,4 +1,5 @@
 pub(crate) mod argv;
+pub(crate) mod auto_compact;
 pub(crate) mod compat;
 pub(crate) mod env;
 pub(crate) mod mixed;
@@ -42,6 +43,8 @@ pub(crate) struct LaunchPlan {
     pub(crate) settings_override: Option<Value>,
     append: Option<argv::AppendPrompt>,
     denied_tools: BTreeSet<String>,
+    auto_compact: Option<profile::AutoCompact>,
+    resume: bool,
     pub(crate) models: compat::ModelPlan,
 }
 
@@ -64,6 +67,8 @@ impl LaunchPlan {
             settings_override: args.overlay,
             append: args.append,
             denied_tools: args.denied_tools,
+            auto_compact: options.auto_compact,
+            resume: args.resume,
             models,
         })
     }
@@ -190,7 +195,8 @@ pub(crate) async fn run(
             Connection::Direct(&spec),
             reentry,
             request.delegation_policy,
-        )?;
+        )
+        .await?;
         let secret = reentry.then(|| SecretString::from(spec.expose_bearer().to_owned()));
         drop(spec);
         return run_child(command, &mut signals, pending(), execution, secret).await;
@@ -225,7 +231,8 @@ pub(crate) async fn run(
             },
             execution.delegated(),
             request.delegation_policy,
-        )?;
+        )
+        .await?;
         if uses_chatgpt_plan {
             startup_notice(
                 "ccport: Using ChatGPT plan — Manage usage: https://chatgpt.com/settings/usage\n"
@@ -295,7 +302,7 @@ enum Connection<'a> {
     Direct(&'a GlmDirectSpec),
 }
 
-fn build_command(
+async fn build_command(
     app: &App<'_>,
     plan: LaunchPlan,
     sharing: &settings::ShareOptions,
@@ -311,8 +318,16 @@ fn build_command(
         settings_override,
         append,
         mut denied_tools,
+        auto_compact,
+        resume,
         models,
     } = plan;
+    // --bare and --safe-mode skip settings hooks.
+    let skips_hooks = argv
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--bare" || arg == "--safe-mode");
+    let mut user_fallback_configured = false;
     // Without a settings source Claude Code ignores the profile's skills/, agents/ and commands/.
     let mut user_source = false;
     let mut mcp_config = None;
@@ -333,34 +348,17 @@ fn build_command(
         }
         // Delegated runs keep every settings source off so profile hooks and assets never load.
         user_source = prepared.user_source && !delegated;
-        // --bare and --safe-mode skip settings hooks, so the change guard below could not run.
-        let skips_hooks = argv
-            .iter()
-            .take_while(|arg| *arg != "--")
-            .any(|arg| arg == "--bare" || arg == "--safe-mode");
+        let hooks_disabled = [Some(&prepared.overlay), settings_override.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(hooks_disabled);
         if user_source && skips_hooks {
             startup_notice(
                 "ccport: warning: --bare and --safe-mode skip hooks, so skills, agents, and commands in the profile are not loaded\n".into(),
             );
             user_source = false;
         }
-        if user_source
-            && [
-                prepared.overlay.as_object(),
-                settings_override.as_ref().and_then(Value::as_object),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|settings| {
-                ["disableAllHooks", "allowManagedHooksOnly"]
-                    .iter()
-                    .any(|key| {
-                        settings
-                            .get(*key)
-                            .is_some_and(|value| value.as_bool() != Some(false))
-                    })
-            })
-        {
+        if user_source && hooks_disabled {
             // The settings change guard could not run, so the profile must not be a live source.
             startup_notice(
                 "ccport: warning: launch settings disable hooks, so skills, agents, and commands in the profile are not loaded\n".into(),
@@ -385,6 +383,7 @@ fn build_command(
         let base = if user_source {
             // Claude Code reads the profile's own values directly, so put them through the same
             // checks the generated settings get (unsafe env, bypassPermissions, credentials).
+            user_fallback_configured = prepared.overlay.get("fallbackModel").is_some();
             stage::validate(prepared.overlay, settings_override.clone())?;
             prepared.shared_only
         } else {
@@ -419,6 +418,24 @@ fn build_command(
         )?;
     }
     let files = stage::SessionFiles::new()?;
+    if matches!(auto_compact, Some(profile::AutoCompact::ClaudeOnly)) && !delegated {
+        if skips_hooks
+            || hooks_disabled(&overlay)
+            || models.fallback.is_some()
+            || overlay.get("fallbackModel").is_some()
+            || user_fallback_configured
+        {
+            startup_notice("ccport: warning: auto_compact = 'claude-only' is unavailable when hooks are disabled or a fallback model is configured\n".into());
+        } else if !auto_compact::supported(&bin, &app.paths.cwd).await {
+            startup_notice("ccport: warning: auto_compact = 'claude-only' requires Claude Code 2.1.295 or later\n".into());
+        } else {
+            auto_compact::install(
+                &mut overlay,
+                &files,
+                (!resume).then_some(models.main.as_str()),
+            )?;
+        }
+    }
     let mut args = vec![
         OsString::from("--setting-sources"),
         OsString::from(if user_source { "user" } else { "" }),
@@ -522,7 +539,17 @@ fn startup_notice(message: String) {
     }
 }
 
-/// Whether explicit `--settings` env sets a variable that the profile's own settings.json sets.
+fn hooks_disabled(settings: &Value) -> bool {
+    ["disableAllHooks", "allowManagedHooksOnly"]
+        .iter()
+        .any(|key| {
+            settings
+                .get(*key)
+                .is_some_and(|value| value.as_bool() != Some(false))
+        })
+}
+
+/// Whether explicit `--settings` env sets a variable that the profile's own settings file sets.
 /// The profile's keys are those the merged overlay has and the shared-only settings lack.
 fn overrides_profile_env(overlay: &Value, shared_only: &Value, explicit: Option<&Value>) -> bool {
     let Some(explicit) = explicit

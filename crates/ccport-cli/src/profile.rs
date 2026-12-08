@@ -277,6 +277,12 @@ pub(crate) enum ModelSetting {
     ClaudeModels,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum AutoCompact {
+    ClaudeOnly,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
@@ -289,6 +295,7 @@ pub(crate) struct Profile {
     #[serde(default)]
     aliases: BTreeMap<String, String>,
     claude_models: Option<Vec<String>>,
+    auto_compact: Option<AutoCompact>,
     slots: Slots,
     #[serde(default)]
     allow_cross_provider: bool,
@@ -433,6 +440,14 @@ impl Profile {
                     "The credential binding must match the provider",
                 ));
             }
+        }
+        if self.auto_compact.is_some()
+            && (!self.is_mixed() || !providers.contains(&ProviderId::Claude))
+        {
+            return Err(CliError::invalid(
+                "invalid_auto_compact_profile",
+                "auto_compact = 'claude-only' requires a mixed profile that includes Claude",
+            ));
         }
         if self.claude_models.is_some() {
             if !providers.contains(&ProviderId::Claude) {
@@ -644,6 +659,7 @@ pub(crate) struct ResolvedLaunch {
     pub(crate) effort: Option<String>,
     pub(crate) context: Option<u32>,
     pub(crate) compact: Option<u32>,
+    pub(crate) auto_compact: Option<AutoCompact>,
     pub(crate) share_sessions: Option<bool>,
 }
 
@@ -731,6 +747,7 @@ pub(crate) fn launch_options(
         effort,
         context: positive("CCPORT_MAX_CONTEXT_TOKENS")?,
         compact: positive("CCPORT_COMPACT_WINDOW")?,
+        auto_compact: profile.auto_compact,
         share_sessions,
     })
 }

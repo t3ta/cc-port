@@ -295,6 +295,7 @@ mod tests {
             effort: Some("high".to_owned()),
             context: None,
             compact: None,
+            auto_compact: None,
             share_sessions: None,
         };
         let args = argv::inspect(vec![], root.path(), false).unwrap();
@@ -366,6 +367,7 @@ mod tests {
             effort: None,
             context: None,
             compact: None,
+            auto_compact: None,
             share_sessions: None,
         };
         let args = argv::inspect(vec![], root.path(), false).unwrap();

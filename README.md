@@ -169,6 +169,18 @@ The first interactive launch asks for confirmation before sending conversation d
 
 With mixed profiles, prompts, conversation history, and permitted tool results may be sent to the selected provider. Transfers of reasoning signatures or opaque data across different providers are restricted, but this does not guarantee that history stays local. Claude passthrough routes Claude requests through the proxy, so ccport is part of the data path. Bind the proxy to loopback only; do not expose it to the internet or LAN.
 
+### Allow automatic compaction only on Claude
+
+Add this line to the existing `[profiles.mixed]` section of `config.toml`. It requires Claude Code 2.1.295 or later.
+
+```toml
+auto_compact = "claude-only"
+```
+
+When you switch to OpenAI or GLM with `/model`, ccport blocks automatic compaction in the main session. It leaves automatic compaction on Claude and manual `/compact` on all models unchanged. During a switch or when the model is unknown, Claude Code uses its normal behavior. If a request hits the context limit, run `/compact` manually and retry.
+
+Omit the setting to keep the existing behavior. It does not apply to MCP delegation, launches with hooks disabled, or launches with an explicit fallback model. It does not change compaction thresholds.
+
 ### Claude Gateway behavior
 
 ccport starts the official, unmodified Claude Code binary. Claude Code handles its own sign-in; ccport does not copy or store its OAuth credentials. When using the loopback gateway, ccport forwards Claude's `Authorization`, `anthropic-version`, and `anthropic-beta` values to Anthropic, including the OAuth-related beta values. See the [gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol) and [legal and compliance guidance](https://code.claude.com/docs/en/legal-and-compliance).
