@@ -2828,6 +2828,142 @@ done
 }
 
 #[test]
+fn mixed_installs_managed_compaction_hooks_only_when_requested() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let config = fs::read_to_string(f.config()).unwrap();
+    let stub = f.script(
+        "claude",
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+    printf '%s\n' '2.1.339 (Claude Code)'
+    exit 0
+fi
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --settings ]; then
+        exec /bin/cat "$2"
+    fi
+    shift
+done
+exit 1
+"#,
+    );
+    let launch = |extra: &[&str]| {
+        let out = f
+            .command()
+            .env("CCPORT_CLAUDE_BIN", &stub)
+            .args(["launch", "--profile", "mixed", "--"])
+            .args(extra)
+            .output()
+            .unwrap();
+        status(&out, 0);
+        let settings: Value = serde_json::from_slice(&out.stdout).unwrap();
+        settings
+    };
+    assert!(launch(&[])["hooks"]["PreCompact"].is_null());
+    fs::write(
+        f.config(),
+        config.replace(
+            "[profiles.mixed]",
+            "[profiles.mixed]\nauto_compact = 'claude-only'",
+        ),
+    )
+    .unwrap();
+    let settings = launch(&[]);
+    for event in [
+        "SessionStart",
+        "PreModelSwitch",
+        "PostModelSwitch",
+        "PreCompact",
+    ] {
+        assert!(
+            settings["hooks"][event][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .contains("__hook auto-compact")
+        );
+    }
+    assert_eq!(settings["hooks"]["PreCompact"][0]["matcher"], "auto");
+    assert!(launch(&["--bare"])["hooks"]["PreCompact"].is_null());
+    f.assert_temp_clean();
+}
+
+#[test]
+fn compaction_policy_follows_only_confirmed_main_session_switches() {
+    use serde_json::json;
+
+    let f = Fixture::new();
+    let state = f.root().join("auto-compact.json");
+    fs::write(&state, "").unwrap();
+    let hook = |message: Value| {
+        let mut child = f
+            .command()
+            .args(["__hook", "auto-compact"])
+            .arg(&state)
+            .arg("openai:gpt-fixture")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &message).unwrap();
+        let output = child.wait_with_output().unwrap();
+        status(&output, 0);
+        if output.stdout.is_empty() {
+            false
+        } else {
+            let output: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output["decision"], "block");
+            true
+        }
+    };
+    let compact = |session: &str, trigger: &str| {
+        hook(json!({"hook_event_name":"PreCompact", "session_id":session, "trigger":trigger}))
+    };
+    let switch = |event, from, to| {
+        hook(
+            json!({"hook_event_name":event, "session_id":"main", "from_model":from, "to_model":to}),
+        )
+    };
+    let (openai, claude, glm) = ("openai:gpt-fixture", "claude-sonnet-5-5", "glm:glm-5.4");
+    assert!(!compact("main", "auto"));
+    hook(json!({"hook_event_name":"SessionStart", "session_id":"main", "source":"startup"}));
+    assert!(compact("main", "auto"));
+    assert!(!compact("main", "manual"));
+    assert!(!compact("other", "auto"));
+    assert!(!hook(
+        json!({"hook_event_name":"PreCompact", "session_id":"main", "trigger":"auto", "agent_id":"child"})
+    ));
+
+    switch("PreModelSwitch", openai, claude);
+    assert!(!compact("main", "auto"));
+    switch("PostModelSwitch", openai, claude);
+    assert!(!compact("main", "auto"));
+    assert!(!compact("main", "manual"));
+
+    switch("PreModelSwitch", claude, openai);
+    switch("PreModelSwitch", openai, glm);
+    // PostModelSwitch is asynchronous. Wait for both confirmations, not just the latest.
+    switch("PostModelSwitch", openai, glm);
+    assert!(!compact("main", "auto"));
+    switch("PostModelSwitch", claude, openai);
+    assert!(compact("main", "auto"));
+    assert!(!compact("main", "manual"));
+
+    hook(json!({"hook_event_name":"SessionStart", "session_id":"resumed", "source":"resume"}));
+    assert!(!compact("resumed", "auto"));
+    assert!(!compact("main", "auto"));
+    hook(
+        json!({"hook_event_name":"PostModelSwitch", "session_id":"resumed", "source":"resume", "from_model":claude, "to_model":glm}),
+    );
+    assert!(compact("resumed", "auto"));
+
+    fs::remove_file(&state).unwrap();
+    assert!(!switch("PreModelSwitch", glm, claude));
+    assert!(!compact("resumed", "auto"));
+}
+
+#[test]
 fn mixed_saved_default_prompts_before_launch_and_remembers_consent() {
     let f = Fixture::new();
     f.init_profiles();

@@ -217,6 +217,10 @@ pub(crate) enum SkillScope {
 pub(crate) enum Hook {
     Delegation,
     UserSettings,
+    AutoCompact {
+        state: std::path::PathBuf,
+        initial_model: Option<String>,
+    },
 }
 
 pub(crate) enum Dispatch {

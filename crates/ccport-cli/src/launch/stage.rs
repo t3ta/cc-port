@@ -56,7 +56,7 @@ impl SessionFiles {
         self.write("append-prompt.txt", combined.as_bytes())
     }
 
-    fn write(&self, name: &str, data: &[u8]) -> Result<PathBuf> {
+    pub(super) fn write(&self, name: &str, data: &[u8]) -> Result<PathBuf> {
         let file = self.directory.join(name);
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);

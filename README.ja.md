@@ -165,6 +165,18 @@ ccport skills install ccport-agents --scope project --force
 
 混在ではプロンプト、会話履歴、許可されたツール結果などが選択先の事業者へ送信され得ます。異なる provider 間での reasoning 署名や不透明データの持ち越しは制限されますが、これは履歴をローカルに保つ保証ではありません。Claude passthrough は Claude のリクエストを proxy 経由で中継するため、ccport がデータ経路に入ります。proxy は loopback のみに bind し、インターネットや LAN に公開しないでください。単独 `serve` は SIWC を含む profile を拒否します。
 
+### Claude を選択中だけ自動コンパクトを許可する
+
+既存の `config.toml` の `[profiles.mixed]` に次の 1 行を追加します。Claude Code 2.1.295 以降が必要です。
+
+```toml
+auto_compact = "claude-only"
+```
+
+`/model` で OpenAI・GLM に切り替えると、ccport はメインセッションの自動コンパクトを止めます。Claude の自動コンパクトと、全モデルでの手動 `/compact` は変更しません。切り替え中やモデル不明時は Claude Code に任せます。コンテキスト上限エラーが出た場合は、手動で `/compact` してから再試行してください。
+
+無指定なら従来どおりです。この設定は MCP 委譲、フックを無効にした起動、フォールバックモデルを明示した起動には適用されません。しきい値は変更しません。
+
 ### Claude Gateway の転送動作
 
 ccport は公式配布の未改変 Claude Code を起動します。ログインは Claude Code 自身が行い、ccport は OAuth 資格情報を複製・保存しません。loopback ゲートウェイを利用するときは、OAuth 関連の値も含めて `Authorization`、`anthropic-version`、`anthropic-beta` の値を Anthropic へ転送します。[Gateway プロトコル](https://code.claude.com/docs/en/llm-gateway-protocol)と[利用条件の解説](https://code.claude.com/docs/en/legal-and-compliance)を参照してください。
