@@ -1537,6 +1537,11 @@ slots = {{ main = 'claude-opus-5-5', subagent = 'inherit', small = 'claude-opus-
         }
     }
 
+    let login = f.exec(&["auth", "login", "--provider", "claude"]);
+    status(&login, 2);
+    let text = String::from_utf8(login.stderr).unwrap();
+    assert!(text.contains(&hint("claude-work")), "{text}");
+
     let mixed = f.exec(&["auth", "status", "--profile", "mixed"]);
     status(&mixed, 2);
     let mixed = String::from_utf8(mixed.stdout).unwrap();
@@ -1558,6 +1563,32 @@ slots = {{ main = 'claude-opus-5-5', subagent = 'inherit', small = 'claude-opus-
         !structured.to_string().contains(command_prefix),
         "{structured}"
     );
+
+    for action in ["login", "status"] {
+        let args = [
+            "auth",
+            action,
+            "--profile",
+            "mixed",
+            "--provider",
+            "glm",
+            "--source",
+            "claude-cli",
+        ];
+        let out = f.exec(&args);
+        status(&out, 2);
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(
+            text.contains("This credential source is not supported by the selected provider"),
+            "{text}"
+        );
+        assert!(!text.contains(command_prefix), "{text}");
+        if action == "status" {
+            let rejected = json(&f.exec(&[args.as_slice(), &["--json"]].concat()), 2);
+            assert_eq!(rejected["error"]["code"], "invalid_credential_source");
+            assert!(!rejected.to_string().contains(command_prefix), "{rejected}");
+        }
+    }
 
     for (args, diagnostic) in [
         (
