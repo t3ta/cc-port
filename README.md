@@ -221,6 +221,12 @@ On a profile that includes Claude, any canonical `claude-*` ID can be used in a 
 
 Cached OpenAI models that advertise priority processing also appear as `openai:<slug>-fast`. If tier metadata is missing, ccport still offers the variant. It calls the same upstream model with `service_tier = "priority"` in the Responses request, for example `sonnet = 'openai:gpt-6-luna-fast'`. Server-listed slugs are never overwritten, and slugs already ending in `-fast` get no variant. With Sign in with ChatGPT, the upstream response can report `service_tier = "default"` even when `"priority"` was requested. Check the [Usage page](https://chatgpt.com/settings/usage) to see how requests count against your plan.
 
+### Auto-compaction on GLM-only profiles
+
+With Claude Code 2.1.323 or later, ccport sets the auto-compaction window per model on GLM-only profiles: for example, 800,000 tokens for `glm-5.4` and 160,000 for `glm-5-turbo`. Switching with `/model` uses the new model's window. Use `/autocompact` to see the current window; the actual trigger is below this value.
+
+Older Claude Code versions, launches with `--bare` or `--safe-mode`, MCP delegation, and launches with an explicit `CCPORT_MAX_CONTEXT_TOKENS` or `CCPORT_COMPACT_WINDOW` retain the process-wide settings. This is separate from `auto_compact = "claude-only"` on mixed profiles.
+
 ### Optional delegation policy
 
 Set `agent_delegation_policy = true` under `[sharing]` to register `PreToolUse` and `ConfigChange` hooks. Set `CCPORT_DELEGATION_AGENTS` at startup to a comma-separated list to allow only top-level delegations to the named agents. An empty list denies delegation. Calls whose nesting depth cannot be determined and configuration changes during a session are also denied. This does not grant permissions to Claude Code itself.

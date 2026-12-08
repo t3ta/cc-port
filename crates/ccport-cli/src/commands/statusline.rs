@@ -15,6 +15,7 @@ use crate::{
 
 const MAX: u64 = 256 * 1024;
 const ACTIVE: &str = "CCPORT_STATUSLINE_RENDERING";
+pub(crate) const NATIVE_USAGE_ENV: &str = "CCPORT_STATUSLINE_NATIVE";
 
 pub(crate) fn run(
     env: &Environment,
@@ -85,6 +86,14 @@ pub(crate) fn run(
             usage.percent, usage.compact, usage.context
         )
         .map_err(|_| io_failure())?;
+    } else if env.get(NATIVE_USAGE_ENV).is_some() {
+        if prefix.len() as u64 <= MAX
+            && let Ok(native) = serde_json::from_slice::<Value>(&prefix)
+            && let Some(percent) = native["context_window"]["used_percentage"].as_f64()
+        {
+            writeln!(output, "Context {:.0}%", percent.clamp(0.0, 100.0))
+                .map_err(|_| io_failure())?;
+        }
     } else {
         io::copy(&mut prefix.as_slice().chain(input), &mut output).map_err(|_| io_failure())?;
     }

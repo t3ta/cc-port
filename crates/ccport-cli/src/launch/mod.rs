@@ -320,7 +320,7 @@ async fn build_command(
         mut denied_tools,
         auto_compact,
         resume,
-        models,
+        mut models,
     } = plan;
     // --bare and --safe-mode skip settings hooks.
     let skips_hooks = argv
@@ -328,6 +328,7 @@ async fn build_command(
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--bare" || arg == "--safe-mode");
     let mut user_fallback_configured = false;
+    let mut user_compact_configured = false;
     // Without a settings source Claude Code ignores the profile's skills/, agents/ and commands/.
     let mut user_source = false;
     let mut mcp_config = None;
@@ -384,6 +385,7 @@ async fn build_command(
             // Claude Code reads the profile's own values directly, so put them through the same
             // checks the generated settings get (unsafe env, bypassPermissions, credentials).
             user_fallback_configured = prepared.overlay.get("fallbackModel").is_some();
+            user_compact_configured = prepared.overlay.get("autoCompactWindow").is_some();
             stage::validate(prepared.overlay, settings_override.clone())?;
             prepared.shared_only
         } else {
@@ -417,6 +419,44 @@ async fn build_command(
             &config_dir.join("settings.json"),
         )?;
     }
+    if let Some(window) = models
+        .glm_compact_windows
+        .values()
+        .copied()
+        .min()
+        .filter(|window| *window >= 100_000) // modelSettings requires at least 100k.
+        && !delegated
+        && !skips_hooks
+        && auto_compact::supported(
+            &bin,
+            &app.paths.cwd,
+            &child_env,
+            auto_compact::MODEL_WINDOWS_MIN_VERSION,
+        )
+        .await
+    {
+        let model_settings: serde_json::Map<String, Value> = models
+            .glm_compact_windows
+            .iter()
+            .map(|(id, window)| (id.clone(), serde_json::json!({"autoCompactWindow": window})))
+            .collect();
+        // Use the conservative default for unlisted IDs only if no window was configured.
+        if !user_compact_configured && overlay.get("autoCompactWindow").is_none() {
+            overlay["autoCompactWindow"] = serde_json::json!(window);
+        }
+        settings::merge_values(
+            &mut overlay,
+            serde_json::json!({"modelSettings": model_settings}),
+        );
+        // The global environment variables would cap every model and override modelSettings.
+        // Let Claude Code report context usage instead of rewriting it using the old minima.
+        models.context = None;
+        models.compact = None;
+        child_env.insert(
+            crate::commands::statusline::NATIVE_USAGE_ENV.into(),
+            "1".into(),
+        );
+    }
     let files = stage::SessionFiles::new()?;
     if matches!(auto_compact, Some(profile::AutoCompact::ClaudeOnly)) && !delegated {
         if skips_hooks
@@ -426,7 +466,14 @@ async fn build_command(
             || user_fallback_configured
         {
             startup_notice("ccport: warning: auto_compact = 'claude-only' is unavailable when hooks are disabled or a fallback model is configured\n".into());
-        } else if !auto_compact::supported(&bin, &app.paths.cwd).await {
+        } else if !auto_compact::supported(
+            &bin,
+            &app.paths.cwd,
+            &child_env,
+            auto_compact::SWITCH_HOOKS_MIN_VERSION,
+        )
+        .await
+        {
             startup_notice("ccport: warning: auto_compact = 'claude-only' requires Claude Code 2.1.295 or later\n".into());
         } else {
             auto_compact::install(

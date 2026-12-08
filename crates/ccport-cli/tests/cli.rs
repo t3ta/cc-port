@@ -2117,6 +2117,10 @@ fn non_tty_launch_forwards_int_term_and_hup_to_its_child() {
         let stub = f.script(
             "claude",
             r#"#!/bin/sh
+if [ "${1-}" = --version ]; then
+    printf '%s\n' '2.1.339 (Claude Code)'
+    exit 0
+fi
 trap 'exit 21' INT
 trap 'exit 22' TERM
 trap 'exit 23' HUP
@@ -2986,6 +2990,151 @@ done
 }
 
 #[test]
+fn glm_launch_stops_descendants_of_a_timed_out_version_probe() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let stub = f.script(
+        "claude",
+        r#"#!/bin/sh
+set -eu
+if [ "${1-}" = --version ]; then
+    (/bin/sleep 3; printf survived > "$HOME/probe-survived") &
+    printf started > "$HOME/probe-started"
+    wait
+else
+    /bin/sleep 2
+    test -f "$HOME/probe-started" && test ! -e "$HOME/probe-survived"
+fi
+"#,
+    );
+    let output = f
+        .command()
+        .env("CCPORT_CLAUDE_BIN", &stub)
+        .env("CCPORT_GLM_API_KEY", "dummy-glm-probe-timeout")
+        .args(["launch", "--profile", "glm"])
+        .output()
+        .unwrap();
+    assert!(!f.root().join("probe-survived").exists());
+    status(&output, 0);
+}
+
+#[test]
+fn glm_launch_uses_model_specific_compaction_windows_on_supported_claude_code() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let stub = f.script(
+        "claude",
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+    if [ "${PATH%%:*}" = "$HOME/legacy-bin" ]; then
+        printf '%s\n' '2.1.322 (Claude Code)'
+    else
+        printf '%s (Claude Code)\n' "$(/bin/cat "$HOME/version")"
+    fi
+    exit 0
+fi
+printf '%s:%s:%s:%s:%s\n' "${CLAUDE_CODE_MAX_CONTEXT_TOKENS-}" "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-}" "${CCPORT_STATUSLINE_CONTEXT-}" "${CCPORT_STATUSLINE_COMPACT-}" "${CCPORT_STATUSLINE_NATIVE-}"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --settings ]; then
+        exec /bin/cat "$2"
+    fi
+    shift
+done
+exit 1
+"#,
+    );
+    let launch = |version, compact_override, extra: &[&str]| {
+        fs::write(f.root().join("version"), version).unwrap();
+        let mut command = f.command();
+        command
+            .env("CCPORT_CLAUDE_BIN", &stub)
+            .env("CCPORT_GLM_API_KEY", "dummy-glm-model-window")
+            .args(["launch", "--profile", "glm", "--"])
+            .args(extra);
+        if let Some(value) = compact_override {
+            command.env("CCPORT_COMPACT_WINDOW", value);
+        }
+        let result = command.output().unwrap();
+        status(&result, 0);
+        let text = String::from_utf8(result.stdout).unwrap();
+        let (env, settings) = text.split_once('\n').unwrap();
+        (
+            env.to_owned(),
+            serde_json::from_str::<Value>(settings).unwrap(),
+        )
+    };
+    let (env, settings) = launch("2.1.339", None::<&str>, &[]);
+    assert_eq!(
+        settings["modelSettings"]["glm:glm-5.4"]["autoCompactWindow"],
+        800_000
+    );
+    assert_eq!(
+        settings["modelSettings"]["glm:glm-5-turbo"]["autoCompactWindow"],
+        160_000
+    );
+    assert_eq!(settings["autoCompactWindow"], 160_000);
+    assert_eq!(env, "::::1");
+
+    let (legacy, settings) = launch("2.1.322", None, &[]);
+    assert_eq!(legacy, "200000:160000:200000:160000:");
+    assert!(settings["modelSettings"]["glm:glm-5.4"]["autoCompactWindow"].is_null());
+
+    let alternate_path = serde_json::json!({"env": {"PATH": format!("{}/legacy-bin:/bin:/usr/bin", f.root().display())}}).to_string();
+    let (legacy, _) = launch("2.1.339", None, &["--settings", &alternate_path]);
+    assert_eq!(legacy, "200000:160000:200000:160000:");
+
+    let (explicit, _) = launch("2.1.339", Some("150000"), &[]);
+    assert_eq!(explicit, "200000:150000:200000:150000:");
+
+    let config = fs::read_to_string(f.config()).unwrap();
+    fs::write(
+        f.config(),
+        config.replace(
+            "[profiles.glm]",
+            "[profiles.glm]\naliases = { preview = 'glm:glm-9.9', favorite = 'glm:glm-5.4' }",
+        ),
+    )
+    .unwrap();
+    let (_, with_preview) = launch("2.1.339", None, &[]);
+    for name in ["glm:glm-5.4", "glm-5.4", "favorite"] {
+        assert_eq!(
+            with_preview["modelSettings"][name]["autoCompactWindow"], 800_000,
+            "route {name}"
+        );
+    }
+    assert_eq!(
+        with_preview["modelSettings"]["glm-5-turbo"]["autoCompactWindow"],
+        160_000
+    );
+    assert!(with_preview["modelSettings"]["preview"].is_null());
+    assert_eq!(with_preview["autoCompactWindow"], 160_000);
+
+    let (_, custom_window) = launch(
+        "2.1.339",
+        None,
+        &[
+            "--model",
+            "glm:glm-9.9",
+            "--settings",
+            r#"{"autoCompactWindow":120000}"#,
+        ],
+    );
+    assert_eq!(custom_window["autoCompactWindow"], 120_000);
+
+    let profile_settings = f
+        .root()
+        .join("xdg-config/cc-port/claude/profiles/glm/settings.json");
+    fs::write(&profile_settings, br#"{"autoCompactWindow":110000}"#).unwrap();
+    let (_, live_window) = launch("2.1.339", None, &["--model", "glm:glm-9.9"]);
+    assert!(live_window["autoCompactWindow"].is_null());
+    assert_eq!(
+        fs::read(&profile_settings).unwrap(),
+        br#"{"autoCompactWindow":110000}"#
+    );
+}
+
+#[test]
 fn mixed_installs_managed_compaction_hooks_only_when_requested() {
     let f = Fixture::new();
     f.init_profiles();
@@ -3460,6 +3609,30 @@ fn distribution_includes_upstream_attribution() {
     for attribution in ["Raine Virta", "Cobra Projects", "StringKe", "f668c61"] {
         assert!(notices.contains(attribution));
     }
+}
+
+#[test]
+fn statusline_displays_native_usage_for_model_specific_windows() {
+    let f = Fixture::new();
+    let run = |bytes: &[u8]| {
+        let mut child = f
+            .command()
+            .arg("statusline")
+            .env("CCPORT_STATUSLINE_NATIVE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let usage = run(br#"{"context_window":{"used_percentage":25}}"#);
+    status(&usage, 0);
+    assert_eq!(usage.stdout, b"Context 25%\n");
+    let initial = run(br#"{"context_window":{"used_percentage":null}}"#);
+    status(&initial, 0);
+    assert!(initial.stdout.is_empty());
 }
 
 #[test]

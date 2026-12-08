@@ -1,4 +1,6 @@
 use std::{
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, Write},
     path::Path,
@@ -11,28 +13,40 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
-use super::stage::SessionFiles;
+use super::{stage::SessionFiles, supervise::ProcessGroup};
 use crate::diagnostic::{CliError, Output, Response, Result};
 
 const STATE_FILE: &str = "auto-compact.json";
 const MAX_EVENT: u64 = 64 * 1024;
 const MAX_STATE: u64 = 8192;
 const MAX_PENDING_SWITCHES: usize = 8;
-const MIN_VERSION: (u32, u32, u32) = (2, 1, 295);
+pub(super) const SWITCH_HOOKS_MIN_VERSION: (u32, u32, u32) = (2, 1, 295);
+// Custom model IDs default to a 1M context starting in this version.
+pub(super) const MODEL_WINDOWS_MIN_VERSION: (u32, u32, u32) = (2, 1, 323);
 
-pub(super) async fn supported(bin: &Path, cwd: &Path) -> bool {
+pub(super) async fn supported(
+    bin: &Path,
+    cwd: &Path,
+    child_env: &BTreeMap<OsString, OsString>,
+    minimum: (u32, u32, u32),
+) -> bool {
     let probe = async {
-        let mut child = tokio::process::Command::new(bin)
-            .arg("--version")
-            .current_dir(cwd)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
+        // Match executable lookup in the real launch without forwarding credentials.
+        let lookup_env = ["PATH", "HOME"]
+            .into_iter()
+            .filter_map(|key| child_env.get(OsStr::new(key)).map(|value| (key, value)));
+        let (mut child, _group) = ProcessGroup::spawn(
+            tokio::process::Command::new(bin)
+                .arg("--version")
+                .current_dir(cwd)
+                .env_clear()
+                .envs(lookup_env)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true),
+        )
+        .ok()?;
         let mut stdout = child.stdout.take()?.take(128);
         let mut output = String::new();
         stdout.read_to_string(&mut output).await.ok()?;
@@ -50,7 +64,7 @@ pub(super) async fn supported(bin: &Path, cwd: &Path) -> bool {
             parts.next()?.parse().ok()?,
             parts.next()?.parse().ok()?,
         );
-        (parts.next().is_none() && version >= MIN_VERSION).then_some(())
+        (parts.next().is_none() && version >= minimum).then_some(())
     };
     matches!(
         tokio::time::timeout(Duration::from_secs(2), probe).await,
