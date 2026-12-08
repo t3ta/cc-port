@@ -5,7 +5,7 @@ use serde_json::json;
 use super::App;
 use crate::{
     config,
-    diagnostic::{Response, Result},
+    diagnostic::{CliError, Response, Result},
     dispatch::Profiles,
     profile,
 };
@@ -16,12 +16,40 @@ const AGENTS_HINT: &str =
 pub(crate) fn run(app: &App<'_>, command: Profiles) -> Result<Response> {
     let path = app.config_file();
     match command {
-        Profiles::Init => {
+        Profiles::Init {
+            name: None,
+            from: None,
+        } => {
             config::initialize(path)?;
             Ok(Response::display(
                 false,
                 json!(null),
                 format!("Created configuration with the default profile.\n{AGENTS_HINT}"),
+                0,
+            ))
+        }
+        Profiles::Init {
+            name: Some(name),
+            from: Some(source),
+        } => {
+            config::clone_profile(path, app.paths, app.env, &name, &source)?;
+            Ok(Response::display(
+                false,
+                json!(null),
+                format!("Created profile {name} from {source}.\n"),
+                0,
+            ))
+        }
+        Profiles::Init { .. } => Err(CliError::invalid(
+            "invalid_arguments",
+            "Specify both a new profile name and --from to clone a profile",
+        )),
+        Profiles::Set { name, key, models } => {
+            config::set_profile_models(path, &name, key, models)?;
+            Ok(Response::display(
+                false,
+                json!(null),
+                format!("Updated model settings for profile {name}.\n"),
                 0,
             ))
         }

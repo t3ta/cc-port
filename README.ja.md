@@ -71,6 +71,21 @@ ccport doctor --profile openai
 
 `ccport models` では、選択中のプロファイルのモデル一覧に加え、各スロットが解決したモデルと、`@glm/main`・`@glm/subagent`・`@glm/small`・OpenAI の `auto` などのエイリアスを確認できます。`ccport models --all` は既定のプロファイルを変更せず、設定済みの全プロファイルを表示します。`--json` で構造化出力を取得でき、`--refresh` を追加すると OpenAI のモデルキャッシュを認証設定ごとに一度だけ更新します。
 
+## プロファイルの複製とモデル設定の変更
+
+TOML を手で編集せずに、既存のプロファイルからプロジェクト用の設定を作れます。
+
+```sh
+ccport profiles init project --from mixed
+ccport profiles set project slots.main claude-opus-5-5
+ccport profiles set project claude_models claude-opus-5-5
+ccport profiles show project
+```
+
+設定ファイルがない場合、`init <name> --from <source>` は組み込みプロファイルを使います。複製先は元と同じ認証設定を参照しますが、認証データ・隔離設定・混在プロファイルの同意記録はコピーしません。プロファイルが既に存在する名前や、同名の隔離設定・同意記録が残っている名前には複製できません。既定のプロファイルは変わりません。
+
+`profiles set` は保存済みのプロファイルを編集します。`slots.main`、`slots.subagent`、`slots.small`、`slots.fable`、`slots.opus`、`slots.sonnet`、`slots.haiku` にはモデルを一つ指定します。`claude_models` は正規形式の Claude ID を空白区切りで一つ以上指定し、許可リスト全体を置き換えます。保存前に設定を検証しますが、プロバイダーには接続しません。保存時に TOML の書式が変わることがあります。ローカルでのモデル解決は `ccport models --profile project`、セットアップや認証状態は `ccport doctor --profile project` で確認できます。
+
 ## OpenAI SIWC のプライバシーとアカウント管理
 
 `openai` profile は `source = "siwc"` を使い、独立した `<state_dir>/siwc/` に保存します（directory `0700`、file `0600`）。初回ログインでは OAuth 開始前に `/dev/tty` でプライバシー通知とプラン利用説明を表示し、明示的な同意を得ます。SIWC access / refresh token は ccport 内部に留まり、子プロセスの環境変数やファイルには渡しません。管理起動時は `Using ChatGPT plan` と [Usage ページ](https://chatgpt.com/settings/usage) を表示します。固定の週次リセット周期は約束しません。`auth logout` はローカル session を削除してリモート失効を試みます。`auth logout --forget-registration` はローカル登録も削除します。ローカル logout だけではリモート登録は切断されないため、ChatGPT Settings から対象アプリを切断してください。

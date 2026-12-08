@@ -4,8 +4,8 @@ use std::{
 };
 
 use ccport_proxy::{
-    CredentialBinding, CredentialProfileId, CredentialSource, ImagePruning, OwnedBackend,
-    ProfileName, ProfileRoutingPolicy, ProviderId, ProxyRuntime, PublicModelId,
+    CatalogSnapshot, CredentialBinding, CredentialProfileId, CredentialSource, ImagePruning,
+    OwnedBackend, ProfileName, ProfileRoutingPolicy, ProviderId, ProxyRuntime, PublicModelId,
     ReasoningPortability, RoutingMode, RuntimeConfig, SecretString, StatePaths,
 };
 use serde::{Deserialize, Serialize};
@@ -257,7 +257,27 @@ impl Slots {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(crate) enum ModelSetting {
+    #[value(name = "slots.main")]
+    Main,
+    #[value(name = "slots.subagent")]
+    Subagent,
+    #[value(name = "slots.small")]
+    Small,
+    #[value(name = "slots.fable")]
+    Fable,
+    #[value(name = "slots.opus")]
+    Opus,
+    #[value(name = "slots.sonnet")]
+    Sonnet,
+    #[value(name = "slots.haiku")]
+    Haiku,
+    #[value(name = "claude_models")]
+    ClaudeModels,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
     providers: Vec<String>,
@@ -292,6 +312,52 @@ impl Profile {
 
     pub(crate) fn slots(&self) -> &Slots {
         &self.slots
+    }
+
+    pub(crate) fn set_models(&mut self, key: ModelSetting, models: Vec<String>) -> Result<()> {
+        if matches!(key, ModelSetting::ClaudeModels) {
+            self.claude_models = Some(models);
+            return Ok(());
+        }
+        let [model]: [String; 1] = models.try_into().map_err(|_| {
+            CliError::invalid("invalid_arguments", "A model slot takes exactly one model")
+        })?;
+        match key {
+            ModelSetting::Main => self.slots.main = model,
+            ModelSetting::Subagent => self.slots.subagent = model,
+            ModelSetting::Small => self.slots.small = model,
+            ModelSetting::Fable => self.slots.fable = Some(model),
+            ModelSetting::Opus => self.slots.opus = Some(model),
+            ModelSetting::Sonnet => self.slots.sonnet = Some(model),
+            ModelSetting::Haiku => self.slots.haiku = Some(model),
+            ModelSetting::ClaudeModels => unreachable!(),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_model_references(&self, name: &str) -> Result<()> {
+        let policy = self.policy(name)?;
+        let claude_models = self.claude_model_ids()?;
+        let catalog = CatalogSnapshot::for_profile_validation(&policy, claude_models.as_ref())?;
+        for slot in self.slots.assignments() {
+            let value = slot.effective;
+            // OpenAI routes require a cache at launch; configuration edits never read it.
+            let openai_deferred = policy.allowed.contains(&ProviderId::OpenAi)
+                && (value == "auto"
+                    || policy
+                        .aliases
+                        .get(value)
+                        .is_some_and(|id| id.provider() == ProviderId::OpenAi)
+                    || (value.starts_with("openai:") && PublicModelId::new(value).is_ok()));
+            if !openai_deferred && catalog.resolve_effective(value).is_err() {
+                return Err(CliError::invalid(
+                    "invalid_model_slot",
+                    "The model slot cannot be resolved for this profile and its allowlist",
+                )
+                .with_safe_detail(slot.name));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn has_providers_not_in(&self, other: &Self) -> bool {

@@ -602,6 +602,284 @@ fn openai_status_and_catalog_are_offline_without_a_store() {
     assert!(!f.root().join("xdg-cache").exists());
 }
 
+fn profile_settings(f: &Fixture, name: &str) -> Value {
+    json(&f.exec(&["profiles", "show", name, "--json"]), 0)
+}
+
+#[test]
+fn profile_clone_can_initialize_from_bundled_defaults() {
+    let f = Fixture::new();
+    let bundled = profile_settings(&f, "mixed");
+    status(
+        &f.exec(&["profiles", "init", "project", "--from", "mixed"]),
+        0,
+    );
+    let cloned = profile_settings(&f, "project");
+    assert_eq!(cloned["settings"], bundled["settings"]);
+    assert_ne!(cloned["profile_dir"], bundled["profile_dir"]);
+    assert_eq!(cloned["default"], false);
+    assert_eq!(profile_settings(&f, "openai")["default"], true);
+    assert_eq!(
+        fs::metadata(f.config()).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn profile_clone_and_model_edits_leave_source_and_runtime_state_alone() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let config = fs::read_to_string(f.config()).unwrap().replace(
+        "[profiles.mixed]",
+        "[profiles.mixed]\nclaude_models = ['claude-opus-5-5', 'claude-sonnet-5-5']\naliases = { fixture = 'claude-opus-5-5' }",
+    );
+    fs::write(f.config(), config).unwrap();
+    let bundled = profile_settings(&f, "mixed");
+    let settings = PathBuf::from(bundled["profile_dir"].as_str().unwrap());
+    let state = f.root().join("xdg-state/cc-port");
+    let consent = state.join("mixed-consent/mixed.json");
+    let credential = state.join("credentials/fixture");
+    for path in [
+        settings.join("settings.json"),
+        consent.clone(),
+        credential.clone(),
+    ] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "fixture marker").unwrap();
+    }
+    let stub = f.script(
+        "profile-config-stub",
+        "#!/bin/sh\n: > \"$HOME/profile-config-started\"\n",
+    );
+    let run = |args: &[&str]| {
+        status(
+            &f.command()
+                .args(args)
+                .env("CCPORT_CLAUDE_BIN", &stub)
+                .output()
+                .unwrap(),
+            0,
+        );
+    };
+    run(&["profiles", "init", "project", "--from", "mixed"]);
+    run(&[
+        "profiles",
+        "set",
+        "project",
+        "slots.main",
+        "claude-opus-5-5",
+    ]);
+    run(&[
+        "profiles",
+        "set",
+        "project",
+        "slots.opus",
+        "claude-opus-5-5",
+    ]);
+    run(&[
+        "profiles",
+        "set",
+        "project",
+        "claude_models",
+        "claude-opus-5-5",
+    ]);
+    let cloned = profile_settings(&f, "project");
+    let mut expected = bundled["settings"].clone();
+    expected["slots"]["main"] = "claude-opus-5-5".into();
+    expected["slots"]["opus"] = "claude-opus-5-5".into();
+    expected["claude_models"] = serde_json::json!(["claude-opus-5-5"]);
+    assert_eq!(cloned["settings"], expected);
+    assert_eq!(profile_settings(&f, "mixed"), bundled);
+    for path in [settings.join("settings.json"), consent, credential] {
+        assert_eq!(fs::read_to_string(path).unwrap(), "fixture marker");
+    }
+    assert!(!state.join("mixed-consent/project.json").exists());
+    assert!(!Path::new(cloned["profile_dir"].as_str().unwrap()).exists());
+    assert!(!f.root().join("profile-config-started").exists());
+    assert!(!f.root().join("xdg-cache").exists());
+}
+
+#[test]
+fn profile_config_rejects_invalid_changes_without_rewriting() {
+    let f = Fixture::new();
+    for args in [
+        &["profiles", "set", "mixed", "slots.main", "claude-opus-5-5"][..],
+        &["profiles", "init", "project"],
+        &["profiles", "init", "--from", "mixed"],
+        &["profiles", "init", "project", "--from", "missing"],
+    ] {
+        status(&f.exec(args), 2);
+        assert!(!f.config().exists(), "{args:?}");
+    }
+    f.init_profiles();
+    let before = fs::read(f.config()).unwrap();
+    for args in [
+        &["profiles", "init", "mixed", "--from", "glm"][..],
+        &["profiles", "init", "doctor", "--from", "mixed"],
+        &["profiles", "init", "codex", "--from", "mixed"],
+        &["profiles", "init", "../project", "--from", "mixed"],
+        &["profiles", "init", "--from-bash"],
+        &["profiles", "set", "missing", "slots.main", "auto"],
+        &["profiles", "set", "mixed", "slots.main", "inherit"],
+        &[
+            "profiles",
+            "set",
+            "mixed",
+            "slots.main",
+            "auto",
+            "claude-opus-5-5",
+        ],
+        &["profiles", "set", "mixed", "slots.unknown", "auto"],
+        &["profiles", "set", "mixed", "claude_models"],
+        &["profiles", "set", "mixed", "claude_models", "glm:glm-5.4"],
+        &[
+            "profiles",
+            "set",
+            "mixed",
+            "claude_models",
+            "claude-opus-5-5",
+            "claude-opus-5-5",
+        ],
+        &["profiles", "set", "glm", "claude_models", "claude-opus-5-5"],
+        &["profiles", "set", "glm", "slots.main", "claude-opus-5-5"],
+    ] {
+        status(&f.exec(args), 2);
+        assert_eq!(fs::read(f.config()).unwrap(), before, "{args:?}");
+    }
+}
+
+#[test]
+fn profile_model_edits_reject_allowlist_conflicts_but_allow_unlisted_ids() {
+    let f = Fixture::new();
+    f.init_profiles();
+    status(
+        &f.exec(&[
+            "profiles",
+            "set",
+            "mixed",
+            "slots.fable",
+            "claude-fable-9-9",
+        ]),
+        0,
+    );
+    let configured = fs::read(f.config()).unwrap();
+    status(
+        &f.exec(&[
+            "profiles",
+            "set",
+            "mixed",
+            "claude_models",
+            "claude-opus-5-5",
+        ]),
+        2,
+    );
+    assert_eq!(fs::read(f.config()).unwrap(), configured);
+    status(
+        &f.exec(&[
+            "profiles",
+            "set",
+            "mixed",
+            "claude_models",
+            "claude-opus-5-5",
+            "claude-fable-9-9",
+        ]),
+        0,
+    );
+    let restricted = fs::read(f.config()).unwrap();
+    status(
+        &f.exec(&[
+            "profiles",
+            "set",
+            "mixed",
+            "slots.main",
+            "claude-sonnet-9-9",
+        ]),
+        2,
+    );
+    assert_eq!(fs::read(f.config()).unwrap(), restricted);
+}
+
+#[test]
+fn profile_model_edits_validate_builtin_aliases_without_an_openai_cache() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let set = |name, key, model| f.exec(&["profiles", "set", name, key, model]);
+    status(&set("openai", "slots.main", "openai:gpt-fixture"), 0);
+    let before = fs::read(f.config()).unwrap();
+    status(&set("openai", "slots.main", "@claude/main"), 2);
+    assert_eq!(fs::read(f.config()).unwrap(), before);
+
+    status(&set("mixed", "slots.fable", "@claude/fable"), 0);
+    let before = fs::read(f.config()).unwrap();
+    status(&set("mixed", "claude_models", "claude-opus-5-5"), 2);
+    assert_eq!(fs::read(f.config()).unwrap(), before);
+    status(&set("mixed", "claude_models", "claude-fable-9-9"), 0);
+}
+
+#[test]
+fn profile_clone_rejects_existing_destination_state_including_custom_config_root() {
+    let f = Fixture::new();
+    f.init_profiles();
+    let custom_root = f.root().join("custom-root");
+    let before = format!(
+        "claude_root = {:?}\n{}",
+        custom_root,
+        fs::read_to_string(f.config()).unwrap()
+    );
+    fs::write(f.config(), &before).unwrap();
+    let dir = custom_root.join("profiles/old-profile");
+    fs::create_dir_all(&dir).unwrap();
+    let consent = f
+        .root()
+        .join("xdg-state/cc-port/mixed-consent/consented.json");
+    fs::create_dir_all(consent.parent().unwrap()).unwrap();
+    fs::write(&consent, "fixture consent").unwrap();
+    for name in ["old-profile", "consented"] {
+        let rejected = f.exec(&["profiles", "init", name, "--from", "mixed"]);
+        status(&rejected, 2);
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("already exists"));
+        assert_eq!(fs::read_to_string(f.config()).unwrap(), before);
+    }
+    assert!(dir.is_dir());
+    assert_eq!(fs::read_to_string(consent).unwrap(), "fixture consent");
+}
+
+#[test]
+fn profile_clone_leaves_config_intact_when_locked_or_too_large_to_save() {
+    use std::os::fd::AsRawFd;
+
+    let f = Fixture::new();
+    f.init_profiles();
+    let before = fs::read_to_string(f.config()).unwrap();
+    let lock = fs::File::open(f.config().with_extension("toml.lock")).unwrap();
+    // SAFETY: The file keeps its descriptor open until the explicit drop below.
+    assert_eq!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let clone = || f.exec(&["profiles", "init", "project", "--from", "mixed"]);
+    let locked = clone();
+    status(&locked, 1);
+    assert!(String::from_utf8_lossy(&locked.stderr).contains("Another process"));
+    assert_eq!(fs::read_to_string(f.config()).unwrap(), before);
+    drop(lock);
+
+    let mut nearly_full = format!("{before}\n[profiles.mixed.aliases]\n");
+    for i in 0.. {
+        let alias = format!("fixture-{i}='claude-fixture-{}'\n", "a".repeat(80));
+        if nearly_full.len() + alias.len() > 256 * 1024 {
+            break;
+        }
+        nearly_full.push_str(&alias);
+    }
+    fs::write(f.config(), &nearly_full).unwrap();
+    status(&f.exec(&["profiles", "list"]), 0);
+    let too_large = clone();
+    status(&too_large, 2);
+    assert!(String::from_utf8_lossy(&too_large.stderr).contains("size limit"));
+    assert_eq!(fs::read_to_string(f.config()).unwrap(), nearly_full);
+}
+
 #[test]
 fn models_all_lists_configured_profiles_without_changing_single_profile_output() {
     let f = Fixture::new();
