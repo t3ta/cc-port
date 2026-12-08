@@ -3080,6 +3080,29 @@ exit 1
     );
     assert!(with_preview["modelSettings"]["preview"].is_null());
     assert_eq!(with_preview["autoCompactWindow"], 160_000);
+
+    let (_, custom_window) = launch(
+        "2.1.339",
+        None,
+        &[
+            "--model",
+            "glm:glm-9.9",
+            "--settings",
+            r#"{"autoCompactWindow":120000}"#,
+        ],
+    );
+    assert_eq!(custom_window["autoCompactWindow"], 120_000);
+
+    let profile_settings = f
+        .root()
+        .join("xdg-config/cc-port/claude/profiles/glm/settings.json");
+    fs::write(&profile_settings, br#"{"autoCompactWindow":110000}"#).unwrap();
+    let (_, live_window) = launch("2.1.339", None, &["--model", "glm:glm-9.9"]);
+    assert!(live_window["autoCompactWindow"].is_null());
+    assert_eq!(
+        fs::read(&profile_settings).unwrap(),
+        br#"{"autoCompactWindow":110000}"#
+    );
 }
 
 #[test]

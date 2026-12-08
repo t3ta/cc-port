@@ -328,6 +328,7 @@ async fn build_command(
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--bare" || arg == "--safe-mode");
     let mut user_fallback_configured = false;
+    let mut user_compact_configured = false;
     // Without a settings source Claude Code ignores the profile's skills/, agents/ and commands/.
     let mut user_source = false;
     let mut mcp_config = None;
@@ -384,6 +385,7 @@ async fn build_command(
             // Claude Code reads the profile's own values directly, so put them through the same
             // checks the generated settings get (unsafe env, bypassPermissions, credentials).
             user_fallback_configured = prepared.overlay.get("fallbackModel").is_some();
+            user_compact_configured = prepared.overlay.get("autoCompactWindow").is_some();
             stage::validate(prepared.overlay, settings_override.clone())?;
             prepared.shared_only
         } else {
@@ -438,10 +440,13 @@ async fn build_command(
             .iter()
             .map(|(id, window)| (id.clone(), serde_json::json!({"autoCompactWindow": window})))
             .collect();
-        // Manual /model IDs outside the catalog keep the conservative default.
+        // Use the conservative default for unlisted IDs only if no window was configured.
+        if !user_compact_configured && overlay.get("autoCompactWindow").is_none() {
+            overlay["autoCompactWindow"] = serde_json::json!(window);
+        }
         settings::merge_values(
             &mut overlay,
-            serde_json::json!({"autoCompactWindow": window, "modelSettings": model_settings}),
+            serde_json::json!({"modelSettings": model_settings}),
         );
         // The global environment variables would cap every model and override modelSettings.
         // Let Claude Code report context usage instead of rewriting it using the old minima.
