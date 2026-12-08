@@ -1,0 +1,31 @@
+{
+  "owner": "t3ta",
+  "ownerType": "user",
+  "repo": "cc-port",
+  "projectNumber": 8,
+  "claimAnchor": 21,
+  "milestone": "",
+  "projectId": "PVT_kwHOAH8ofM4BvCAz",
+  "fields": {
+    "status": {
+      "id": "PVTSSF_lAHOAH8ofM4BvCAzzhtDyMY",
+      "options": {
+        "Backlog": "f75ad846",
+        "Ready": "58c3fd40",
+        "In Progress": "47fc9ee4",
+        "In Review": "e5312444",
+        "Blocked": "edc3ba31",
+        "Done": "98236657"
+      }
+    },
+    "priority": {
+      "id": "PVTSSF_lAHOAH8ofM4BvCAzzhtDyTc",
+      "options": {
+        "P0": "63175288",
+        "P1": "19e26c0d",
+        "P2": "e396b682",
+        "P3": "ced35059"
+      }
+    }
+  }
+}
